@@ -3,6 +3,7 @@
  */
 
 import type { MempoolConfig, PaymentStatus } from "./types.js";
+import type { BitcoinPaymentProvider } from "./provider.js";
 
 interface MempoolTransaction {
   txid: string;
@@ -60,7 +61,7 @@ interface MempoolAddressInfo {
   };
 }
 
-export class MempoolClient {
+export class MempoolClient implements BitcoinPaymentProvider {
   private baseUrl: string;
 
   constructor(config?: MempoolConfig) {
@@ -72,7 +73,9 @@ export class MempoolClient {
     }
   }
 
-  private getDefaultApiUrl(network: "mainnet" | "testnet" | "signet" | "regtest"): string {
+  private getDefaultApiUrl(
+    network: "mainnet" | "testnet" | "signet" | "regtest"
+  ): string {
     switch (network) {
       case "mainnet":
         return "https://mempool.space/api";
@@ -90,7 +93,10 @@ export class MempoolClient {
   /**
    * Check payment status for a given address and expected amount
    */
-  async checkPaymentStatus(address: string, expectedAmount: number): Promise<PaymentStatus> {
+  async checkPaymentStatus(
+    address: string,
+    expectedAmount: number
+  ): Promise<PaymentStatus> {
     try {
       // Get address info and transactions
       const [addressInfo, txs] = await Promise.all([
@@ -99,7 +105,9 @@ export class MempoolClient {
       ]);
 
       // Calculate total received (mempool + confirmed)
-      const totalReceived = addressInfo.chain_stats.funded_txo_sum + addressInfo.mempool_stats.funded_txo_sum;
+      const totalReceived =
+        addressInfo.chain_stats.funded_txo_sum +
+        addressInfo.mempool_stats.funded_txo_sum;
 
       // Find the most recent transaction that pays to this address
       let relevantTx: MempoolTransaction | undefined;
@@ -129,9 +137,10 @@ export class MempoolClient {
       }
 
       const isConfirmed = relevantTx.status.confirmed;
-      const confirmations = isConfirmed && relevantTx.status.block_height
-        ? await this.getConfirmations(relevantTx.status.block_height)
-        : 0;
+      const confirmations =
+        isConfirmed && relevantTx.status.block_height
+          ? await this.getConfirmations(relevantTx.status.block_height)
+          : 0;
 
       return {
         address,
@@ -161,10 +170,14 @@ export class MempoolClient {
   /**
    * Get all transactions for an address (most recent first)
    */
-  private async getAddressTransactions(address: string): Promise<MempoolTransaction[]> {
+  private async getAddressTransactions(
+    address: string
+  ): Promise<MempoolTransaction[]> {
     const response = await fetch(`${this.baseUrl}/address/${address}/txs`);
     if (!response.ok) {
-      throw new Error(`Failed to fetch address transactions: ${response.statusText}`);
+      throw new Error(
+        `Failed to fetch address transactions: ${response.statusText}`
+      );
     }
     return response.json() as Promise<MempoolTransaction[]>;
   }

@@ -1,108 +1,95 @@
-import { createBitcoinPay } from "@bitcoin-pay/core";
+import { createBitcoinPay, subscriptionPlugin } from "@bitcoin-pay/core";
 import type { Network } from "@bitcoin-pay/core";
 import { prismaAdapter } from "@bitcoin-pay/core/adapters/prisma";
 import { prisma } from "./db";
 
-let payInstance: ReturnType<typeof createBitcoinPay> | null = null;
+const SUBSCRIPTION_PLANS = [
+  {
+    id: "premium-monthly",
+    name: "Premium Monthly",
+    description: "Monthly premium subscription with Bitcoin",
+    amountSats: 1000,
+    interval: "monthly",
+  },
+  {
+    id: "premium-yearly",
+    name: "Premium Yearly",
+    description: "Yearly premium subscription - Save 17%",
+    amountSats: 10000,
+    interval: "yearly",
+  },
+  {
+    id: "beast-monthly",
+    name: "Beast Monthly",
+    description: "Beast tier with advanced features",
+    amountSats: 2500,
+    interval: "monthly",
+  },
+] as const;
 
-export function getBitcoinPay() {
+function validateEnv() {
+  const baseURL = process.env.NEXT_PUBLIC_BASE_URL;
+  const secret = process.env.BITCOIN_PAY_SECRET;
+  const descriptor = process.env.BITCOIN_DESCRIPTOR;
+  const network = process.env.BITCOIN_NETWORK || "mainnet";
+
+  if (!baseURL) {
+    throw new Error(
+      "Missing required environment variable: NEXT_PUBLIC_BASE_URL"
+    );
+  }
+  if (!secret) {
+    throw new Error(
+      "Missing required environment variable: BITCOIN_PAY_SECRET"
+    );
+  }
+  if (!descriptor) {
+    throw new Error(
+      "Missing required environment variable: BITCOIN_DESCRIPTOR"
+    );
+  }
+
+  const validNetworks = ["mainnet", "testnet", "regtest", "signet"] as const;
+  if (!validNetworks.includes(network as Network)) {
+    throw new Error(
+      `Invalid BITCOIN_NETWORK: ${network}. Must be one of: ${validNetworks.join(
+        ", "
+      )}`
+    );
+  }
+
+  return { baseURL, secret, descriptor, network: network as Network };
+}
+
+function createInstance() {
+  const { baseURL, secret, descriptor, network } = validateEnv();
+
+  return createBitcoinPay({
+    baseURL,
+    secret,
+    descriptor,
+    storage: prismaAdapter(prisma),
+    basePath: "/api/pay",
+    network,
+    plugins: [
+      subscriptionPlugin({
+        plans: [...SUBSCRIPTION_PLANS],
+        autoSync: true,
+        gracePeriodDays: 3,
+      }),
+    ],
+  });
+}
+
+type BitcoinPayInstance = ReturnType<typeof createInstance>;
+
+let payInstance: BitcoinPayInstance | null = null;
+
+export function getBitcoinPay(): BitcoinPayInstance {
   if (payInstance) {
     return payInstance;
   }
 
-  // Validate required environment variables
-  const baseURL = process.env.NEXT_PUBLIC_BASE_URL;
-  const secret = process.env.BITCOIN_PAY_SECRET;
-  const descriptor = process.env.BITCOIN_DESCRIPTOR;
-
-  if (!baseURL) {
-    throw new Error("Missing required environment variable: NEXT_PUBLIC_BASE_URL");
-  }
-  if (!secret) {
-    throw new Error("Missing required environment variable: BITCOIN_PAY_SECRET");
-  }
-  if (!descriptor) {
-    throw new Error("Missing required environment variable: BITCOIN_DESCRIPTOR");
-  }
-
-  // Validate network
-  const network = process.env.BITCOIN_NETWORK || "mainnet";
-  const validNetworks = ["mainnet", "testnet", "regtest", "signet"] as const;
-  if (!validNetworks.includes(network as Network)) {
-    throw new Error(
-      `Invalid BITCOIN_NETWORK: ${network}. Must be one of: ${validNetworks.join(", ")}`
-    );
-  }
-
-  payInstance = createBitcoinPay({
-    baseURL,
-    secret,
-    descriptor,
-    // @ts-expect-error - Prisma types are generated and may not match exactly at build time
-    storage: prismaAdapter(prisma),
-    basePath: "/api/pay",
-    network: network as Network,
-
-    // Subscription configuration
-    subscriptions: {
-      plans: [
-        {
-          id: 'premium-monthly',
-          name: 'Premium Monthly',
-          description: 'Monthly premium subscription with Bitcoin',
-          amountSats: 100000, // 0.001 BTC
-          interval: 'monthly',
-        },
-        {
-          id: 'premium-yearly',
-          name: 'Premium Yearly',
-          description: 'Yearly premium subscription - Save 17%',
-          amountSats: 1000000, // 0.01 BTC
-          interval: 'yearly',
-        },
-        {
-          id: 'pro-monthly',
-          name: 'Pro Monthly',
-          description: 'Pro tier with advanced features',
-          amountSats: 250000, // 0.0025 BTC
-          interval: 'monthly',
-        },
-      ],
-      autoSync: true,
-      gracePeriodDays: 3,
-    },
-
-    // Event handlers - types are automatically inferred from BitcoinPayOptions
-    events: {
-      onIntentCreated: async (data) => {
-        console.log("[BitcoinPay] Payment intent created:", data.intentId);
-      },
-      onProcessing: async (data) => {
-        console.log("[BitcoinPay] Payment processing:", {
-          intentId: data.intentId,
-          txid: data.txid,
-          valueSats: data.valueSats,
-        });
-      },
-      onConfirmed: async (data) => {
-        console.log("[BitcoinPay] Payment confirmed:", {
-          intentId: data.intentId,
-          txid: data.txid,
-          valueSats: data.valueSats,
-          confirmations: data.confirmations,
-        });
-      },
-      onExpired: async (data) => {
-        console.log("[BitcoinPay] Payment expired:", data.intentId);
-      },
-      onReorg: async (data) => {
-        console.log("[BitcoinPay] Reorg detected:", {
-          intentId: data.intentId,
-          txid: data.txid
-        });
-      },
-    },
-  });
-
+  payInstance = createInstance();
   return payInstance;
 }

@@ -1,5 +1,9 @@
 {
+  "/_not-found/page": "app/_not-found/page.js",
+  "/api/inngest/route": "app/api/inngest/route.js",
   "/page": "app/page.js",
+  "/subscriptions/page": "app/subscriptions/page.js",
+  "/pay/[token]/page": "app/pay/[token]/page.js",
   "/api/pay/[...path]/route": "app/api/pay/[...path]/route.js",
-  "/pay/[token]/page": "app/pay/[token]/page.js"
+  "/api/subscriptions/route": "app/api/subscriptions/route.js"
 }

@@ -1,6 +1,6 @@
 import { eq, and, isNull, desc, asc, sql, inArray, lte } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import type { StorageAdapter } from "../../types/adapter.js";
+import type { SubscriptionStorageAdapter } from "../../types/subscription-adapter.js";
 import type {
   PaymentIntent,
   DepositAddress,
@@ -59,8 +59,7 @@ interface DrizzleResult {
   [key: string]: unknown;
 }
 
-export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
-
+export function drizzleAdapter(db: DrizzleDB): SubscriptionStorageAdapter {
   return {
     async createPaymentIntent(data): Promise<PaymentIntent> {
       const id = nanoid();
@@ -77,6 +76,8 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         requiredConfs: data.requiredConfs || 1,
         expiresAt: data.expiresAt,
         confirmedAt: data.confirmedAt ?? null,
+        subscriptionId: data.subscriptionId ?? null,
+        billingCycleNumber: data.billingCycleNumber ?? null,
         createdAt: now,
         updatedAt: now,
       };
@@ -91,11 +92,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getPaymentIntent(id): Promise<PaymentIntent | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(paymentIntents)
         .where(eq(paymentIntents.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
@@ -116,11 +117,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         .set(updates)
         .where(eq(paymentIntents.id, id));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(paymentIntents)
         .where(eq(paymentIntents.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...updated[0],
@@ -129,11 +130,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async listPaymentIntentsByStatus(status): Promise<PaymentIntent[]> {
-      const results = await db
+      const results = (await db
         .select()
         .from(paymentIntents)
         .where(eq(paymentIntents.status, status))
-        .orderBy(desc(paymentIntents.createdAt)) as DrizzleResult[];
+        .orderBy(desc(paymentIntents.createdAt))) as DrizzleResult[];
 
       return results.map((r) => ({
         ...r,
@@ -161,39 +162,36 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getDepositAddress(id): Promise<DepositAddress | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(depositAddresses)
         .where(eq(depositAddresses.id, id))
-        .limit(1) as DepositAddress[];
+        .limit(1)) as DepositAddress[];
 
       return result[0] || null;
     },
 
     async getDepositAddressByAddress(address): Promise<DepositAddress | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(depositAddresses)
         .where(eq(depositAddresses.address, address))
-        .limit(1) as DepositAddress[];
+        .limit(1)) as DepositAddress[];
 
       return result[0] || null;
     },
 
     async getUnassignedAddress(): Promise<DepositAddress | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(depositAddresses)
         .where(isNull(depositAddresses.intentId))
-        .orderBy(asc(depositAddresses.derivationIndex)) as DepositAddress[];
+        .orderBy(asc(depositAddresses.derivationIndex))) as DepositAddress[];
 
       return result[0] || null;
     },
 
-    async assignAddressToIntent(
-      addressId,
-      intentId,
-    ): Promise<DepositAddress> {
+    async assignAddressToIntent(addressId, intentId): Promise<DepositAddress> {
       const now = new Date();
 
       await db
@@ -206,31 +204,40 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         .set({ addressId, updatedAt: now })
         .where(eq(paymentIntents.id, intentId));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(depositAddresses)
         .where(eq(depositAddresses.id, addressId))
-        .limit(1) as DepositAddress[];
+        .limit(1)) as DepositAddress[];
 
       return updated[0] as DepositAddress;
     },
 
+    async unassignAddress(addressId): Promise<void> {
+      await db
+        .update(depositAddresses)
+        .set({ intentId: null, assignedAt: null })
+        .where(eq(depositAddresses.id, addressId));
+    },
+
     async getNextDerivationIndex(): Promise<number> {
-      const result = await db
-        .select({ maxIndex: sql<number>`MAX(${depositAddresses.derivationIndex})` })
+      const result = (await db
+        .select({
+          maxIndex: sql<number>`MAX(${depositAddresses.derivationIndex})`,
+        })
         .from(depositAddresses)
-        .limit(1000) as { maxIndex: number | null }[];
+        .limit(1000)) as { maxIndex: number | null }[];
 
       const maxIndex = result[0]?.maxIndex;
       return maxIndex !== null && maxIndex !== undefined ? maxIndex + 1 : 0;
     },
 
     async listAssignedAddresses(): Promise<DepositAddress[]> {
-      const results = await db
+      const results = (await db
         .select()
         .from(depositAddresses)
         .where(sql`${depositAddresses.intentId} IS NOT NULL`)
-        .limit(10000) as DepositAddress[];
+        .limit(10000)) as DepositAddress[];
 
       return results;
     },
@@ -261,16 +268,16 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async upsertTxObservation(data): Promise<TxObservation> {
-      const existing = await db
+      const existing = (await db
         .select()
         .from(txObservations)
         .where(
           and(
             eq(txObservations.txid, data.txid),
-            eq(txObservations.vout, data.vout),
-          ),
+            eq(txObservations.vout, data.vout)
+          )
         )
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (existing[0]) {
         await db
@@ -278,11 +285,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
           .set({ ...data, updatedAt: new Date() })
           .where(eq(txObservations.id, existing[0].id as string));
 
-        const updated = await db
+        const updated = (await db
           .select()
           .from(txObservations)
           .where(eq(txObservations.id, existing[0].id as string))
-          .limit(1) as DrizzleResult[];
+          .limit(1)) as DrizzleResult[];
 
         return {
           ...updated[0],
@@ -294,19 +301,19 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getTxObservationsByIntent(intentId): Promise<TxObservation[]> {
-      const intent = await db
+      const intent = (await db
         .select()
         .from(paymentIntents)
         .where(eq(paymentIntents.id, intentId))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!intent[0]?.addressId) return [];
 
-      const results = await db
+      const results = (await db
         .select()
         .from(txObservations)
         .where(eq(txObservations.addressId, intent[0].addressId as string))
-        .orderBy(desc(txObservations.seenAt)) as DrizzleResult[];
+        .orderBy(desc(txObservations.seenAt))) as DrizzleResult[];
 
       return results.map((r) => ({
         ...r,
@@ -315,11 +322,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getTxObservationByTxid(txid): Promise<TxObservation | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(txObservations)
         .where(eq(txObservations.txid, txid))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
@@ -331,15 +338,15 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
 
     async getTxObservationByTxidVout(
       txid,
-      vout,
+      vout
     ): Promise<TxObservation | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(txObservations)
         .where(
-          and(eq(txObservations.txid, txid), eq(txObservations.vout, vout)),
+          and(eq(txObservations.txid, txid), eq(txObservations.vout, vout))
         )
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
@@ -360,11 +367,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         .set(updates)
         .where(eq(txObservations.id, id));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(txObservations)
         .where(eq(txObservations.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...updated[0],
@@ -373,11 +380,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async listPendingTxObservations(): Promise<TxObservation[]> {
-      const results = await db
+      const results = (await db
         .select()
         .from(txObservations)
         .where(eq(txObservations.status, "mempool"))
-        .orderBy(asc(txObservations.seenAt)) as DrizzleResult[];
+        .orderBy(asc(txObservations.seenAt))) as DrizzleResult[];
 
       return results.map((r) => ({
         ...r,
@@ -404,11 +411,11 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getMagicLinkToken(token): Promise<MagicLinkToken | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(magicLinkTokens)
         .where(eq(magicLinkTokens.token, token))
-        .limit(1) as MagicLinkToken[];
+        .limit(1)) as MagicLinkToken[];
 
       return result[0] || null;
     },
@@ -441,32 +448,36 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
     },
 
     async getCustomer(id): Promise<Customer | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(customers)
         .where(eq(customers.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
       return {
         ...result[0],
-        metadata: result[0].metadata ? JSON.parse(result[0].metadata as string) : undefined,
+        metadata: result[0].metadata
+          ? JSON.parse(result[0].metadata as string)
+          : undefined,
       } as Customer;
     },
 
     async getCustomerByEmail(email): Promise<Customer | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(customers)
         .where(eq(customers.email, email))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
       return {
         ...result[0],
-        metadata: result[0].metadata ? JSON.parse(result[0].metadata as string) : undefined,
+        metadata: result[0].metadata
+          ? JSON.parse(result[0].metadata as string)
+          : undefined,
       } as Customer;
     },
 
@@ -479,15 +490,17 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
 
       await db.update(customers).set(updates).where(eq(customers.id, id));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(customers)
         .where(eq(customers.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...updated[0],
-        metadata: updated[0].metadata ? JSON.parse(updated[0].metadata as string) : undefined,
+        metadata: updated[0].metadata
+          ? JSON.parse(updated[0].metadata as string)
+          : undefined,
       } as Customer;
     },
 
@@ -510,79 +523,94 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         updatedAt: now,
       });
 
-      const created = await db
+      const created = (await db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, plan.id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...created[0],
         active: created[0].active === 1,
-        metadata: created[0].metadata ? JSON.parse(created[0].metadata as string) : null,
+        metadata: created[0].metadata
+          ? JSON.parse(created[0].metadata as string)
+          : null,
       } as SubscriptionPlan;
     },
 
     async getSubscriptionPlan(planId): Promise<SubscriptionPlan | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, planId))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
       return {
         ...result[0],
         active: result[0].active === 1,
-        metadata: result[0].metadata ? JSON.parse(result[0].metadata as string) : null,
+        metadata: result[0].metadata
+          ? JSON.parse(result[0].metadata as string)
+          : null,
       } as SubscriptionPlan;
     },
 
     async updateSubscriptionPlan(planId, updates): Promise<SubscriptionPlan> {
       const data = {
         ...updates,
-        metadata: updates.metadata ? JSON.stringify(updates.metadata) : undefined,
-        active: updates.active !== undefined ? (updates.active ? 1 : 0) : undefined,
+        metadata: updates.metadata
+          ? JSON.stringify(updates.metadata)
+          : undefined,
+        active:
+          updates.active !== undefined ? (updates.active ? 1 : 0) : undefined,
         updatedAt: new Date(),
       };
 
-      await db.update(subscriptionPlans).set(data).where(eq(subscriptionPlans.id, planId));
+      await db
+        .update(subscriptionPlans)
+        .set(data)
+        .where(eq(subscriptionPlans.id, planId));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, planId))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...updated[0],
         active: updated[0].active === 1,
-        metadata: updated[0].metadata ? JSON.parse(updated[0].metadata as string) : null,
+        metadata: updated[0].metadata
+          ? JSON.parse(updated[0].metadata as string)
+          : null,
       } as SubscriptionPlan;
     },
 
     async upsertSubscriptionPlan(plan): Promise<SubscriptionPlan> {
       const now = new Date();
-      const existing = await db
+      const existing = (await db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, plan.id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (existing[0]) {
         // Update
-        await db.update(subscriptionPlans).set({
-          name: plan.name,
-          description: plan.description ?? null,
-          amountSats: plan.amountSats,
-          interval: plan.interval,
-          intervalCount: plan.intervalCount || 1,
-          maxCycles: plan.maxCycles ?? null,
-          trialDays: plan.trialDays ?? null,
-          metadata: plan.metadata ? JSON.stringify(plan.metadata) : null,
-          updatedAt: now,
-        }).where(eq(subscriptionPlans.id, plan.id));
+        await db
+          .update(subscriptionPlans)
+          .set({
+            name: plan.name,
+            description: plan.description ?? null,
+            amountSats: plan.amountSats,
+            interval: plan.interval,
+            intervalCount: plan.intervalCount || 1,
+            maxCycles: plan.maxCycles ?? null,
+            trialDays: plan.trialDays ?? null,
+            metadata: plan.metadata ? JSON.stringify(plan.metadata) : null,
+            updatedAt: now,
+          })
+          .where(eq(subscriptionPlans.id, plan.id));
       } else {
         // Insert
         await db.insert(subscriptionPlans).values({
@@ -602,16 +630,18 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         });
       }
 
-      const result = await db
+      const result = (await db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, plan.id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...result[0],
         active: result[0].active === 1,
-        metadata: result[0].metadata ? JSON.parse(result[0].metadata as string) : null,
+        metadata: result[0].metadata
+          ? JSON.parse(result[0].metadata as string)
+          : null,
       } as SubscriptionPlan;
     },
 
@@ -622,12 +652,14 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         query = query.where(eq(subscriptionPlans.active, 1)) as typeof query;
       }
 
-      const results = await query as unknown as DrizzleResult[];
+      const results = (await query) as unknown as DrizzleResult[];
 
       return results.map((result) => ({
         ...result,
         active: result.active === 1,
-        metadata: result.metadata ? JSON.parse(result.metadata as string) : null,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
       })) as SubscriptionPlan[];
     },
 
@@ -651,60 +683,78 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         cancelAtPeriodEnd: subscription.cancelAtPeriodEnd ? 1 : 0,
         canceledAt: subscription.canceledAt ?? null,
         cancelReason: subscription.cancelReason ?? null,
-        metadata: subscription.metadata ? JSON.stringify(subscription.metadata) : null,
+        metadata: subscription.metadata
+          ? JSON.stringify(subscription.metadata)
+          : null,
         createdAt: now,
         updatedAt: now,
       });
 
-      const created = await db
+      const created = (await db
         .select()
         .from(subscriptions)
         .where(eq(subscriptions.id, id))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...created[0],
         cancelAtPeriodEnd: created[0].cancelAtPeriodEnd === 1,
-        metadata: created[0].metadata ? JSON.parse(created[0].metadata as string) : null,
+        metadata: created[0].metadata
+          ? JSON.parse(created[0].metadata as string)
+          : null,
       } as Subscription;
     },
 
     async getSubscription(subscriptionId): Promise<Subscription | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(subscriptions)
         .where(eq(subscriptions.id, subscriptionId))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       if (!result[0]) return null;
 
       return {
         ...result[0],
         cancelAtPeriodEnd: result[0].cancelAtPeriodEnd === 1,
-        metadata: result[0].metadata ? JSON.parse(result[0].metadata as string) : null,
+        metadata: result[0].metadata
+          ? JSON.parse(result[0].metadata as string)
+          : null,
       } as Subscription;
     },
 
     async updateSubscription(subscriptionId, updates): Promise<Subscription> {
       const data = {
         ...updates,
-        metadata: updates.metadata ? JSON.stringify(updates.metadata) : undefined,
-        cancelAtPeriodEnd: updates.cancelAtPeriodEnd !== undefined ? (updates.cancelAtPeriodEnd ? 1 : 0) : undefined,
+        metadata: updates.metadata
+          ? JSON.stringify(updates.metadata)
+          : undefined,
+        cancelAtPeriodEnd:
+          updates.cancelAtPeriodEnd !== undefined
+            ? updates.cancelAtPeriodEnd
+              ? 1
+              : 0
+            : undefined,
         updatedAt: new Date(),
       };
 
-      await db.update(subscriptions).set(data).where(eq(subscriptions.id, subscriptionId));
+      await db
+        .update(subscriptions)
+        .set(data)
+        .where(eq(subscriptions.id, subscriptionId));
 
-      const updated = await db
+      const updated = (await db
         .select()
         .from(subscriptions)
         .where(eq(subscriptions.id, subscriptionId))
-        .limit(1) as DrizzleResult[];
+        .limit(1)) as DrizzleResult[];
 
       return {
         ...updated[0],
         cancelAtPeriodEnd: updated[0].cancelAtPeriodEnd === 1,
-        metadata: updated[0].metadata ? JSON.parse(updated[0].metadata as string) : null,
+        metadata: updated[0].metadata
+          ? JSON.parse(updated[0].metadata as string)
+          : null,
       } as Subscription;
     },
 
@@ -725,29 +775,37 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         conditions.push(eq(subscriptions.planId, filters.planId));
       }
       if (filters.currentPeriodEndBefore) {
-        conditions.push(lte(subscriptions.currentPeriodEnd, filters.currentPeriodEndBefore));
+        conditions.push(
+          lte(subscriptions.currentPeriodEnd, filters.currentPeriodEndBefore)
+        );
       }
       if (filters.currentPeriodEndAfter) {
-        conditions.push(sql`${subscriptions.currentPeriodEnd} >= ${filters.currentPeriodEndAfter}`);
+        conditions.push(
+          sql`${subscriptions.currentPeriodEnd} >= ${filters.currentPeriodEndAfter}`
+        );
       }
 
       let query = db.select().from(subscriptions);
 
       if (conditions.length > 0) {
-        query = query.where(and(...conditions as Parameters<typeof and>)) as typeof query;
+        query = query.where(
+          and(...(conditions as Parameters<typeof and>))
+        ) as typeof query;
       }
 
-      const results = await query as unknown as DrizzleResult[];
+      const results = (await query) as unknown as DrizzleResult[];
 
       return results.map((result) => ({
         ...result,
         cancelAtPeriodEnd: result.cancelAtPeriodEnd === 1,
-        metadata: result.metadata ? JSON.parse(result.metadata as string) : null,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
       })) as Subscription[];
     },
 
     async getSubscriptionsNeedingRenewal(beforeDate): Promise<Subscription[]> {
-      const results = await db
+      const results = db
         .select()
         .from(subscriptions)
         .where(
@@ -761,7 +819,49 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
       return results.map((result) => ({
         ...result,
         cancelAtPeriodEnd: result.cancelAtPeriodEnd === 1,
-        metadata: result.metadata ? JSON.parse(result.metadata as string) : null,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
+      })) as Subscription[];
+    },
+
+    async getPastDueCandidates(beforeDate): Promise<Subscription[]> {
+      const results = db
+        .select()
+        .from(subscriptions)
+        .where(
+          and(
+            inArray(subscriptions.status, ["active", "trialing"]),
+            lte(subscriptions.currentPeriodEnd, beforeDate)
+          )
+        ) as unknown as DrizzleResult[];
+
+      return results.map((result) => ({
+        ...result,
+        cancelAtPeriodEnd: result.cancelAtPeriodEnd === 1,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
+      })) as Subscription[];
+    },
+
+    async getExpiredSubscriptions(beforeDate): Promise<Subscription[]> {
+      const results = (await db
+        .select()
+        .from(subscriptions)
+        .where(
+          and(
+            eq(subscriptions.status, "expired"),
+            lte(subscriptions.currentPeriodEnd, beforeDate)
+          )
+        )) as unknown as DrizzleResult[];
+
+      return results.map((result) => ({
+        ...result,
+        cancelAtPeriodEnd: result.cancelAtPeriodEnd === 1,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
       })) as Subscription[];
     },
 
@@ -769,7 +869,7 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
       const gracePeriodEnd = new Date();
       gracePeriodEnd.setDate(gracePeriodEnd.getDate() - gracePeriodDays);
 
-      const results = await db
+      const results = (await db
         .select()
         .from(subscriptions)
         .where(
@@ -777,22 +877,24 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
             eq(subscriptions.status, "past_due"),
             lte(subscriptions.currentPeriodEnd, gracePeriodEnd)
           )
-        ) as unknown as DrizzleResult[];
+        )) as unknown as DrizzleResult[];
 
       return results.map((result) => ({
         ...result,
         cancelAtPeriodEnd: result.cancelAtPeriodEnd === 1,
-        metadata: result.metadata ? JSON.parse(result.metadata as string) : null,
+        metadata: result.metadata
+          ? JSON.parse(result.metadata as string)
+          : null,
       })) as Subscription[];
     },
 
     // System metadata
     async getMetadata(key): Promise<string | null> {
-      const result = await db
+      const result = (await db
         .select()
         .from(systemMetadata)
         .where(eq(systemMetadata.key, key))
-        .limit(1) as { value: string }[];
+        .limit(1)) as { value: string }[];
 
       return result[0]?.value ?? null;
     },
@@ -805,10 +907,13 @@ export function drizzleAdapter(db: DrizzleDB): StorageAdapter {
         .limit(1);
 
       if (existing[0]) {
-        await db.update(systemMetadata).set({
-          value,
-          updatedAt: new Date(),
-        }).where(eq(systemMetadata.key, key));
+        await db
+          .update(systemMetadata)
+          .set({
+            value,
+            updatedAt: new Date(),
+          })
+          .where(eq(systemMetadata.key, key));
       } else {
         await db.insert(systemMetadata).values({
           key,

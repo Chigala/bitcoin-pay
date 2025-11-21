@@ -1,10 +1,15 @@
 import { useState, useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import type {
   BitcoinPayClientOptions,
   PaymentInitData,
   PaymentStatusData,
 } from "../types";
+import type {
+  CreateSubscriptionRequest,
+  CreateSubscriptionResult,
+  SubscriptionPlanData,
+} from "../types.js";
 import { BitcoinPayClient } from "../vanilla";
 
 let clientInstance: BitcoinPayClient | null = null;
@@ -26,7 +31,7 @@ export function createPaymentClient(
  */
 export function usePaymentInit(token: string, client?: BitcoinPayClient) {
   const payClientRef = useRef<BitcoinPayClient>(
-    client ?? (clientInstance || (clientInstance = new BitcoinPayClient()))
+    client ?? new BitcoinPayClient()
   );
   const payClient = payClientRef.current;
 
@@ -57,7 +62,7 @@ export function usePaymentStatus(
 ) {
   const { intervalMs = 3000, client } = options;
   const payClientRef = useRef<BitcoinPayClient>(
-    client ?? (clientInstance || (clientInstance = new BitcoinPayClient()))
+    client ?? new BitcoinPayClient()
   );
   const payClient = payClientRef.current;
 
@@ -135,4 +140,69 @@ export function useExpiryCountdown(expiresAt: Date | null | undefined) {
   const seconds = secondsLeft % 60;
 
   return { secondsLeft, minutes, seconds };
+}
+
+/**
+ * Hook: List subscription plans
+ */
+export function useSubscriptionPlans(
+  options: {
+    activeOnly?: boolean;
+    enabled?: boolean;
+    client?: BitcoinPayClient;
+  } = {}
+) {
+  const { activeOnly = true, enabled = true, client } = options;
+  const payClientRef = useRef<BitcoinPayClient>(
+    client ?? new BitcoinPayClient()
+  );
+  const payClient = payClientRef.current;
+
+  const query = useQuery<SubscriptionPlanData[], Error>({
+    queryKey: ["bitcoin-pay", "plans", activeOnly],
+    enabled,
+    queryFn: async () => {
+      return await payClient.listSubscriptionPlans(activeOnly);
+    },
+  });
+
+  return {
+    plans: query.data ?? [],
+    isPending: query.isPending,
+    error: query.error ?? null,
+    refetch: query.refetch,
+  };
+}
+
+/**
+ * Hook: Create a subscription (optionally issuing a magic link)
+ */
+export function useCreateSubscription(
+  options: {
+    client?: BitcoinPayClient;
+  } = {}
+) {
+  const payClientRef = useRef<BitcoinPayClient>(
+    options.client ?? new BitcoinPayClient()
+  );
+  const payClient = payClientRef.current;
+
+  const mutation = useMutation<
+    CreateSubscriptionResult,
+    Error,
+    CreateSubscriptionRequest
+  >({
+    mutationFn: async (payload) => {
+      return await payClient.createSubscription(payload);
+    },
+  });
+
+  return {
+    createSubscription: mutation.mutateAsync,
+    data: mutation.data ?? null,
+    error: mutation.error ?? null,
+    isPending: mutation.isPending,
+    status: mutation.status,
+    reset: mutation.reset,
+  };
 }

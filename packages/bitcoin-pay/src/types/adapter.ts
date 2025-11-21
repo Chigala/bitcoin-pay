@@ -5,14 +5,12 @@ import type {
   MagicLinkToken,
   Customer,
 } from "./models";
-import type {
-  SubscriptionPlan,
-  Subscription,
-  CreateSubscriptionPlanInput,
-  SubscriptionFilters,
-} from "./subscription";
 
+/**
+ * Core Storage Adapter - Minimal required for payment processing
+ */
 export interface StorageAdapter {
+  // Payment Intents
   createPaymentIntent(
     data: Omit<PaymentIntent, "id" | "createdAt" | "updatedAt">
   ): Promise<PaymentIntent>;
@@ -25,6 +23,7 @@ export interface StorageAdapter {
     status: PaymentIntent["status"]
   ): Promise<PaymentIntent[]>;
 
+  // Deposit Addresses (HD Wallet)
   createDepositAddress(
     data: Omit<DepositAddress, "id" | "createdAt" | "updatedAt">
   ): Promise<DepositAddress>;
@@ -35,9 +34,11 @@ export interface StorageAdapter {
     addressId: string,
     intentId: string
   ): Promise<DepositAddress>;
+  unassignAddress(addressId: string): Promise<void>;
   getNextDerivationIndex(): Promise<number>;
   listAssignedAddresses(): Promise<DepositAddress[]>;
 
+  // Transaction Observations (Blockchain Data)
   createTxObservation(
     data: Omit<TxObservation, "id" | "createdAt" | "updatedAt">
   ): Promise<TxObservation>;
@@ -56,12 +57,14 @@ export interface StorageAdapter {
   ): Promise<TxObservation>;
   listPendingTxObservations(): Promise<TxObservation[]>;
 
+  // Magic Links (Authentication)
   createMagicLinkToken(
     data: Omit<MagicLinkToken, "id" | "createdAt">
   ): Promise<MagicLinkToken>;
   getMagicLinkToken(token: string): Promise<MagicLinkToken | null>;
   consumeMagicLinkToken(id: string): Promise<void>;
 
+  // Customers (Optional in core, but common)
   createCustomer?(
     data: Omit<Customer, "id" | "createdAt" | "updatedAt">
   ): Promise<Customer>;
@@ -69,36 +72,7 @@ export interface StorageAdapter {
   getCustomerByEmail?(email: string): Promise<Customer | null>;
   updateCustomer?(id: string, data: Partial<Customer>): Promise<Customer>;
 
-  // Subscription Plans
-  createSubscriptionPlan?(plan: SubscriptionPlan): Promise<SubscriptionPlan>;
-  getSubscriptionPlan?(planId: string): Promise<SubscriptionPlan | null>;
-  updateSubscriptionPlan?(
-    planId: string,
-    updates: Partial<SubscriptionPlan>
-  ): Promise<SubscriptionPlan>;
-  upsertSubscriptionPlan?(
-    plan: CreateSubscriptionPlanInput
-  ): Promise<SubscriptionPlan>;
-  listSubscriptionPlans?(activeOnly?: boolean): Promise<SubscriptionPlan[]>;
-
-  // Subscriptions
-  createSubscription?(
-    subscription: Omit<Subscription, "id" | "createdAt" | "updatedAt">
-  ): Promise<Subscription>;
-  getSubscription?(subscriptionId: string): Promise<Subscription | null>;
-  updateSubscription?(
-    subscriptionId: string,
-    updates: Partial<Subscription>
-  ): Promise<Subscription>;
-  listSubscriptions?(filters: SubscriptionFilters): Promise<Subscription[]>;
-
-  // Subscription queries for automation
-  getSubscriptionsNeedingRenewal?(
-    beforeDate: Date
-  ): Promise<Subscription[]>;
-  getOverdueSubscriptions?(gracePeriodDays: number): Promise<Subscription[]>;
-
-  // System metadata (for plan sync caching)
+  // System metadata (Generic store for plugins/internals)
   getMetadata?(key: string): Promise<string | null>;
   setMetadata?(key: string, value: string): Promise<void>;
 }

@@ -1,11 +1,14 @@
 import type { BitcoinPayOptions } from "./types";
+import type { StorageAdapter } from "./types/adapter";
 import type { PaymentIntent, DepositAddress } from "./types/models";
 import type {
-  Subscription,
-  SubscriptionPlan,
-  CreateSubscriptionInput,
-  SubscriptionFilters,
-} from "./types/subscription";
+  BitcoinPayPlugin,
+  PluginApis,
+  PluginContext,
+  PluginEventData,
+  PluginHelpers,
+  CreatePaymentIntentInput,
+} from "./types/plugins";
 import {
   parseDescriptor,
   deriveAddress,
@@ -15,34 +18,100 @@ import {
   createMagicLinkToken,
   verifyMagicLinkToken,
 } from "./crypto/magic-link";
+import type { Network } from "./types/network";
 import { nanoid } from "nanoid";
-import { createHash } from "node:crypto";
 
-export interface BitcoinPayContext {
-  options: Required<BitcoinPayOptions>;
+type AdvancedOptionsResolved = {
+  gapLimit: number;
+  magicLinkTTL: number;
+  intentExpiryMinutes: number;
+};
+
+type PluginList<TStorage extends StorageAdapter> = readonly BitcoinPayPlugin<
+  Record<string, unknown>,
+  TStorage
+>[];
+
+type ResolvedBitcoinPayOptions<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> = {
+  network: Network;
+  baseURL: string;
+  secret: string;
+  descriptor: string;
+  storage: TStorage;
+  confirmations: number;
+  basePath: string;
+  events: NonNullable<BitcoinPayOptions<TStorage, TPlugins>["events"]>;
+  plugins: TPlugins;
+  advanced: AdvancedOptionsResolved;
+};
+
+export interface BitcoinPayContext<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> {
+  options: ResolvedBitcoinPayOptions<TStorage, TPlugins>;
   parsedDescriptor: ReturnType<typeof parseDescriptor>;
 }
 
-export const createBitcoinPay = (options: BitcoinPayOptions) => {
-  const fullOptions: Required<BitcoinPayOptions> = {
-    network: options.network || "mainnet",
+type BitcoinPayCore<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> = {
+  handler: (request: Request) => Promise<Response>;
+  createPaymentIntent: (
+    data: CreatePaymentIntentInput
+  ) => Promise<PaymentIntent>;
+  createMagicLink: (data: {
+    intentId: string;
+    ttlHours?: number;
+  }) => Promise<{ url: string; token: string }>;
+  verifyMagicLink: (data: { token: string }) => Promise<{ intentId: string }>;
+  ensureAssigned: (intentId: string) => Promise<{
+    intentId: string;
+    address: string;
+    bip21: string;
+    amountSats: number;
+    expiresAt: Date;
+    status: string;
+  }>;
+  getIntent: (intentId: string) => Promise<PaymentIntent | null>;
+  expireStaleIntents: () => Promise<void>;
+  migrate: () => Promise<void>;
+  $context: BitcoinPayContext<TStorage, TPlugins>;
+};
+
+const createPluginHookMap = () => ({
+  onIntentCreated: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onProcessing: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onConfirmed: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onExpired: [] as Array<(data: PluginEventData) => Promise<void>>,
+});
+
+export const createBitcoinPay = <
+  TStorage extends StorageAdapter = StorageAdapter,
+  TPlugins extends PluginList<TStorage> = PluginList<TStorage>
+>(
+  options: BitcoinPayOptions<TStorage, TPlugins>
+) => {
+  const plugins = (options.plugins ?? []) as TPlugins;
+
+  const fullOptions: ResolvedBitcoinPayOptions<TStorage, TPlugins> = {
+    network: options.network ?? "mainnet",
     baseURL: options.baseURL,
     secret: options.secret,
     descriptor: options.descriptor,
     storage: options.storage,
-    confirmations: options.confirmations || 1,
-    basePath: options.basePath || "/api/pay",
-    events: options.events || {},
-    plugins: options.plugins || [],
-    subscriptions: options.subscriptions || {
-      plans: [],
-      autoSync: true,
-      gracePeriodDays: 3,
-    },
+    confirmations: options.confirmations ?? 1,
+    basePath: options.basePath ?? "/api/pay",
+    events: options.events ?? {},
+    plugins,
     advanced: {
-      gapLimit: options.advanced?.gapLimit || 20,
-      magicLinkTTL: options.advanced?.magicLinkTTL || 86400,
-      intentExpiryMinutes: options.advanced?.intentExpiryMinutes || 60,
+      gapLimit: options.advanced?.gapLimit ?? 20,
+      magicLinkTTL: options.advanced?.magicLinkTTL ?? 86400,
+      intentExpiryMinutes: options.advanced?.intentExpiryMinutes ?? 60,
     },
   };
 
@@ -51,70 +120,26 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     fullOptions.network
   );
 
-  const context: BitcoinPayContext = {
+  const context: BitcoinPayContext<TStorage, TPlugins> = {
     options: fullOptions,
     parsedDescriptor,
   };
 
-  // Sync subscription plans if configured
-  if (
-    fullOptions.subscriptions.autoSync !== false &&
-    fullOptions.subscriptions.plans.length > 0
-  ) {
-    if (
-      fullOptions.storage.upsertSubscriptionPlan &&
-      fullOptions.storage.getMetadata &&
-      fullOptions.storage.setMetadata
-    ) {
-      // Hash the plans config
-      const plansHash = createHash("sha256")
-        .update(JSON.stringify(fullOptions.subscriptions.plans))
-        .digest("hex");
+  const pluginHooks = createPluginHookMap();
 
-      // Sync plans asynchronously (don't block initialization)
-      (async () => {
-        try {
-          if (
-            !fullOptions.storage.getMetadata ||
-            !fullOptions.storage.upsertSubscriptionPlan ||
-            !fullOptions.storage.setMetadata
-          ) {
-            return;
-          }
-
-          const lastHash = await fullOptions.storage.getMetadata(
-            "subscription_plans_hash"
-          );
-
-          if (plansHash !== lastHash) {
-            // Sync all plans
-            for (const planConfig of fullOptions.subscriptions.plans) {
-              await fullOptions.storage.upsertSubscriptionPlan(planConfig);
-            }
-
-            await fullOptions.storage.setMetadata(
-              "subscription_plans_hash",
-              plansHash
-            );
-          }
-        } catch (error) {
-          console.error(
-            "[BitcoinPay] Failed to sync subscription plans:",
-            error
-          );
-        }
-      })();
+  const runPluginHooks = async (
+    hook: keyof typeof pluginHooks,
+    payload: PluginEventData
+  ) => {
+    const handlers = pluginHooks[hook];
+    for (const handler of handlers) {
+      await handler(payload);
     }
-  }
+  };
 
-  async function createPaymentIntent(data: {
-    email?: string;
-    customerId?: string;
-    amountSats: number;
-    memo?: string;
-    expiresInMinutes?: number;
-    requiredConfs?: number;
-  }): Promise<PaymentIntent> {
+  async function createPaymentIntent(
+    data: CreatePaymentIntentInput
+  ): Promise<PaymentIntent> {
     const expiryMins: number = (data.expiresInMinutes ??
       fullOptions.advanced.intentExpiryMinutes) as number;
     const expiresAt = new Date(Date.now() + expiryMins * 60 * 1000);
@@ -129,7 +154,15 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
       requiredConfs: data.requiredConfs || fullOptions.confirmations,
       expiresAt,
       confirmedAt: null,
+      subscriptionId: data.subscriptionId ?? null,
+      billingCycleNumber: data.billingCycleNumber ?? null,
     });
+
+    await runPluginHooks("onIntentCreated", { intentId: intent.id });
+
+    if (fullOptions.events.onIntentCreated) {
+      await fullOptions.events.onIntentCreated({ intentId: intent.id });
+    }
 
     return intent;
   }
@@ -263,6 +296,19 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
           status: "expired",
         });
 
+        if (intent.addressId) {
+          try {
+            await fullOptions.storage.unassignAddress(intent.addressId);
+          } catch (e) {
+            console.error(
+              `Failed to unassign address for expired intent ${intent.id}`,
+              e
+            );
+          }
+        }
+
+        await runPluginHooks("onExpired", { intentId: intent.id });
+
         if (fullOptions.events.onExpired) {
           await fullOptions.events.onExpired({ intentId: intent.id });
         }
@@ -395,173 +441,7 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     }
   }
 
-  // Subscription methods
-  async function createSubscription(
-    data: CreateSubscriptionInput
-  ): Promise<Subscription> {
-    if (!fullOptions.storage.createSubscription) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-
-    if (!fullOptions.storage.getSubscriptionPlan) {
-      throw new Error("Storage adapter does not support getSubscriptionPlan");
-    }
-
-    const plan = await fullOptions.storage.getSubscriptionPlan(data.planId);
-    if (!plan) {
-      throw new Error(`Subscription plan not found: ${data.planId}`);
-    }
-
-    if (!plan.active) {
-      throw new Error(`Subscription plan is inactive: ${data.planId}`);
-    }
-
-    const now = data.startDate || new Date();
-    const trialDays = data.trialDays ?? plan.trialDays ?? 0;
-
-    const currentPeriodStart = now;
-    let currentPeriodEnd = new Date(now);
-    let trialStart: Date | null = null;
-    let trialEnd: Date | null = null;
-    let status: "trialing" | "active" = "active";
-
-    if (trialDays > 0) {
-      status = "trialing";
-      trialStart = now;
-      trialEnd = new Date(now);
-      trialEnd.setDate(trialEnd.getDate() + trialDays);
-      currentPeriodEnd = trialEnd;
-    } else {
-      // Calculate first billing period end
-      switch (plan.interval) {
-        case "daily":
-          currentPeriodEnd.setDate(
-            currentPeriodEnd.getDate() + plan.intervalCount
-          );
-          break;
-        case "weekly":
-          currentPeriodEnd.setDate(
-            currentPeriodEnd.getDate() + 7 * plan.intervalCount
-          );
-          break;
-        case "monthly":
-          currentPeriodEnd.setMonth(
-            currentPeriodEnd.getMonth() + plan.intervalCount
-          );
-          break;
-        case "yearly":
-          currentPeriodEnd.setFullYear(
-            currentPeriodEnd.getFullYear() + plan.intervalCount
-          );
-          break;
-      }
-    }
-
-    const subscription = await fullOptions.storage.createSubscription({
-      planId: data.planId,
-      customerId: data.customerId ?? null,
-      customerEmail: data.customerEmail ?? null,
-      status,
-      currentPeriodStart,
-      currentPeriodEnd,
-      trialStart,
-      trialEnd,
-      cyclesCompleted: 0,
-      lastPaymentIntentId: null,
-      cancelAtPeriodEnd: false,
-      canceledAt: null,
-      cancelReason: null,
-      metadata: data.metadata ?? null,
-    });
-
-    // Create first payment intent (if not in trial)
-    if (status === "active") {
-      await createPaymentIntent({
-        customerId: subscription.customerId ?? undefined,
-        email: subscription.customerEmail ?? undefined,
-        amountSats: plan.amountSats,
-        memo: `Subscription payment - ${plan.name}`,
-        requiredConfs: fullOptions.confirmations,
-      });
-    }
-
-    return subscription;
-  }
-
-  async function getSubscription(
-    subscriptionId: string
-  ): Promise<Subscription | null> {
-    if (!fullOptions.storage.getSubscription) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-    return fullOptions.storage.getSubscription(subscriptionId);
-  }
-
-  async function listSubscriptions(
-    filters: SubscriptionFilters = {}
-  ): Promise<Subscription[]> {
-    if (!fullOptions.storage.listSubscriptions) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-    return fullOptions.storage.listSubscriptions(filters);
-  }
-
-  async function cancelSubscription(
-    subscriptionId: string,
-    options: { immediately?: boolean; reason?: string } = {}
-  ): Promise<Subscription> {
-    if (!fullOptions.storage.updateSubscription) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-
-    const subscription = await getSubscription(subscriptionId);
-    if (!subscription) {
-      throw new Error(`Subscription not found: ${subscriptionId}`);
-    }
-
-    if (
-      subscription.status === "canceled" ||
-      subscription.status === "expired"
-    ) {
-      throw new Error(`Subscription is already ${subscription.status}`);
-    }
-
-    const updateSubscription = fullOptions.storage.updateSubscription;
-
-    if (options.immediately) {
-      return updateSubscription(subscriptionId, {
-        status: "canceled",
-        canceledAt: new Date(),
-        cancelReason: options.reason ?? null,
-        cancelAtPeriodEnd: false,
-      });
-    }
-
-    return updateSubscription(subscriptionId, {
-      cancelAtPeriodEnd: true,
-      cancelReason: options.reason ?? null,
-    });
-  }
-
-  async function listSubscriptionPlans(
-    activeOnly?: boolean
-  ): Promise<SubscriptionPlan[]> {
-    if (!fullOptions.storage.listSubscriptionPlans) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-    return fullOptions.storage.listSubscriptionPlans(activeOnly);
-  }
-
-  async function getSubscriptionPlan(
-    planId: string
-  ): Promise<SubscriptionPlan | null> {
-    if (!fullOptions.storage.getSubscriptionPlan) {
-      throw new Error("Storage adapter does not support subscriptions");
-    }
-    return fullOptions.storage.getSubscriptionPlan(planId);
-  }
-
-  return {
+  const coreApi = {
     handler,
     createPaymentIntent,
     createMagicLink,
@@ -570,15 +450,83 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     getIntent,
     expireStaleIntents,
     migrate,
-    // Subscription methods
-    createSubscription,
-    getSubscription,
-    listSubscriptions,
-    cancelSubscription,
-    listSubscriptionPlans,
-    getSubscriptionPlan,
     $context: context,
+  } satisfies BitcoinPayCore<TStorage, TPlugins>;
+
+  const helpers: PluginHelpers = {
+    createPaymentIntent: (data) => createPaymentIntent(data),
   };
+
+  const pluginRuntimeContext = {
+    storage: fullOptions.storage,
+    helpers,
+    config: {
+      network: fullOptions.network,
+      baseURL: fullOptions.baseURL,
+      basePath: fullOptions.basePath,
+      secret: fullOptions.secret,
+      confirmations: fullOptions.confirmations,
+      advanced: fullOptions.advanced,
+    },
+    logger: console,
+  } satisfies PluginContext<TStorage>;
+
+  const pluginApiAccumulator: Record<string, unknown> = {};
+
+  for (const plugin of fullOptions.plugins) {
+    if (plugin.hooks?.onIntentCreated) {
+      pluginHooks.onIntentCreated.push((data) =>
+        Promise.resolve(
+          plugin.hooks?.onIntentCreated?.(data, pluginRuntimeContext)
+        )
+      );
+    }
+
+    if (plugin.hooks?.onProcessing) {
+      pluginHooks.onProcessing.push((data) =>
+        Promise.resolve(
+          plugin.hooks?.onProcessing?.(data, pluginRuntimeContext)
+        )
+      );
+    }
+
+    if (plugin.hooks?.onConfirmed) {
+      pluginHooks.onConfirmed.push((data) =>
+        Promise.resolve(plugin.hooks?.onConfirmed?.(data, pluginRuntimeContext))
+      );
+    }
+
+    if (plugin.hooks?.onExpired) {
+      pluginHooks.onExpired.push((data) =>
+        Promise.resolve(plugin.hooks?.onExpired?.(data, pluginRuntimeContext))
+      );
+    }
+
+    if (plugin.init) {
+      Promise.resolve(plugin.init(pluginRuntimeContext)).catch((error) => {
+        console.error(
+          `[BitcoinPay] Plugin "${plugin.id}" init() failed:`,
+          error
+        );
+      });
+    }
+
+    if (plugin.register) {
+      const api = plugin.register(pluginRuntimeContext);
+      if (api) {
+        Object.assign(pluginApiAccumulator, api);
+      }
+    }
+  }
+
+  return Object.assign(coreApi, pluginApiAccumulator) as BitcoinPayCore<
+    TStorage,
+    TPlugins
+  > &
+    PluginApis<TPlugins>;
 };
 
-export type BitcoinPay = ReturnType<typeof createBitcoinPay>;
+export type BitcoinPay<
+  TStorage extends StorageAdapter = StorageAdapter,
+  TPlugins extends PluginList<TStorage> = PluginList<TStorage>
+> = BitcoinPayCore<TStorage, TPlugins> & PluginApis<TPlugins>;

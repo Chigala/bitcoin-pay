@@ -6,7 +6,7 @@
  *
  * @example
  * ```typescript
- * import { createInngestIntegration } from "bitcoin-pay/integrations/inngest";
+ * import { createInngestIntegration } from "@bitcoin-pay/inngest";
  *
  * export const { inngest, functions } = createInngestIntegration({
  *   appId: "my-bitcoin-app",
@@ -35,6 +35,7 @@
 import { createBitcoinPaymentClient } from "./client.js";
 import { createPaymentWatcher } from "./functions.js";
 import { MempoolClient } from "./mempool-client.js";
+import { createInngestStorageAdapter } from "./adapter.js";
 import type { InngestIntegrationConfig, PaymentEvents } from "./types.js";
 
 export type {
@@ -67,32 +68,54 @@ interface EventContext<T extends keyof PaymentEvents> {
  * array of functions that should be passed to the `serve()` handler.
  */
 export function createInngestIntegration(config: InngestIntegrationConfig) {
+  let storage: ReturnType<typeof createInngestStorageAdapter>;
+  let network: Parameters<typeof createInngestStorageAdapter>[1];
+  let confirmationFallback = 1;
+
+  if ("pay" in config && config.pay) {
+    storage = createInngestStorageAdapter(
+      config.pay.$context.options.storage,
+      config.pay.$context.options.network
+    );
+    network = config.pay.$context.options.network;
+    confirmationFallback = config.pay.$context.options.confirmations;
+  } else {
+    if (!config.storage) {
+      throw new Error("Storage is required");
+    }
+    if (!config.network) {
+      throw new Error("Network is required");
+    }
+    storage = config.storage;
+    network = config.network;
+  }
+
   // Create Inngest client
   const inngest = createBitcoinPaymentClient({
     id: config.appId,
     eventKey: config.eventKey,
   });
 
-  // Create Mempool.space API client
-  const mempoolClient = new MempoolClient(config.mempool);
+  // Create payment provider (default to mempool.space based on pay network)
+  const provider =
+    config.provider ||
+    new MempoolClient({
+      ...config.mempool,
+      network: config.mempool?.network ?? network,
+    });
 
   // Create core payment watcher functions
   const watcherFunctions = createPaymentWatcher({
     inngest,
-    storage: config.storage,
-    mempoolClient,
+    storage,
+    provider,
     pollInterval: config.pollInterval || "*/5 * * * *",
-    confirmations: config.confirmations || 1,
+    confirmations: config.confirmations || confirmationFallback,
+    subscriptions: config.subscriptions,
   });
 
-  // Build functions array (using unknown[] since Inngest function types are complex generics)
-  const allFunctions: unknown[] = [
-    watcherFunctions.checkPendingPayments,
-    watcherFunctions.checkPayment,
-    watcherFunctions.handleMempool,
-    watcherFunctions.handleConfirmed,
-    watcherFunctions.handleExpired,
-  ];
+  // Build functions array from watcher functions
+  const allFunctions = Object.values(watcherFunctions);
 
   // Add custom user handlers if provided
   if (config.onMempool) {
@@ -140,15 +163,15 @@ export function createInngestIntegration(config: InngestIntegrationConfig) {
     functions: allFunctions,
 
     /**
-     * Mempool.space API client - use this to manually check payment status
+     * Payment provider instance - use this to manually check payment status
      */
-    mempoolClient,
+    provider,
 
     /**
      * Helper to manually trigger a payment check
      */
     triggerPaymentCheck: async (paymentId: string) => {
-      const payment = await config.storage.getPayment(paymentId);
+      const payment = await storage.getPayment(paymentId);
       if (!payment) {
         throw new Error(`Payment ${paymentId} not found`);
       }

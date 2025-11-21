@@ -1,6 +1,5 @@
-/**
- * Inngest event schemas for Bitcoin payment monitoring
- */
+import type { StorageAdapter as BitcoinPayStorageAdapter } from "@bitcoin-pay/core/types/adapter";
+import type { Network } from "@bitcoin-pay/core/types/network";
 
 export type PaymentEvents = {
   "bitcoin/payment.created": {
@@ -9,7 +8,7 @@ export type PaymentEvents = {
       address: string;
       expectedAmount: number;
       expiresAt: number;
-      network: "mainnet" | "testnet" | "regtest" | "signet";
+      network: Network;
     };
   };
   "bitcoin/payment.check": {
@@ -18,7 +17,7 @@ export type PaymentEvents = {
       address: string;
       expectedAmount: number;
       expiresAt: number;
-      network: "mainnet" | "testnet" | "regtest" | "signet";
+      network: Network;
     };
   };
   "bitcoin/payment.mempool": {
@@ -42,6 +41,7 @@ export type PaymentEvents = {
     data: {
       paymentId: string;
       address: string;
+      expiresAt?: number;
     };
   };
   "bitcoin/subscription.renewal_created": {
@@ -116,10 +116,13 @@ export interface MempoolConfig {
   /**
    * Custom network (overrides apiUrl if both provided)
    */
-  network?: "mainnet" | "testnet" | "signet";
+  network?: Network;
 }
 
-export interface InngestIntegrationConfig {
+/**
+ * Common configuration for all integration modes
+ */
+export interface SharedIntegrationConfig {
   /**
    * Unique app ID for Inngest
    */
@@ -129,11 +132,6 @@ export interface InngestIntegrationConfig {
    * Mempool.space API configuration
    */
   mempool?: MempoolConfig;
-
-  /**
-   * Storage adapter for tracking payment state
-   */
-  storage: StorageAdapter;
 
   /**
    * How often to poll for pending payments (cron format)
@@ -156,17 +154,23 @@ export interface InngestIntegrationConfig {
   /**
    * Custom callback when payment enters mempool
    */
-  onMempool?: (data: PaymentEvents["bitcoin/payment.mempool"]["data"]) => Promise<void>;
+  onMempool?: (
+    data: PaymentEvents["bitcoin/payment.mempool"]["data"]
+  ) => Promise<void>;
 
   /**
    * Custom callback when payment is confirmed
    */
-  onConfirmed?: (data: PaymentEvents["bitcoin/payment.confirmed"]["data"]) => Promise<void>;
+  onConfirmed?: (
+    data: PaymentEvents["bitcoin/payment.confirmed"]["data"]
+  ) => Promise<void>;
 
   /**
    * Custom callback when payment expires
    */
-  onExpired?: (data: PaymentEvents["bitcoin/payment.expired"]["data"]) => Promise<void>;
+  onExpired?: (
+    data: PaymentEvents["bitcoin/payment.expired"]["data"]
+  ) => Promise<void>;
 
   /**
    * Subscription configuration (optional)
@@ -187,29 +191,84 @@ export interface InngestIntegrationConfig {
     /**
      * Callback when a subscription renewal payment is created
      */
-    onRenewalCreated?: (data: PaymentEvents["bitcoin/subscription.renewal_created"]["data"]) => Promise<void>;
+    onRenewalCreated?: (
+      data: PaymentEvents["bitcoin/subscription.renewal_created"]["data"]
+    ) => Promise<void>;
 
     /**
      * Callback when a subscription renewal payment is received
      */
-    onRenewalPaid?: (data: PaymentEvents["bitcoin/subscription.renewal_paid"]["data"]) => Promise<void>;
+    onRenewalPaid?: (
+      data: PaymentEvents["bitcoin/subscription.renewal_paid"]["data"]
+    ) => Promise<void>;
 
     /**
      * Callback when a subscription payment is past due
      */
-    onPastDue?: (data: PaymentEvents["bitcoin/subscription.past_due"]["data"]) => Promise<void>;
+    onPastDue?: (
+      data: PaymentEvents["bitcoin/subscription.past_due"]["data"]
+    ) => Promise<void>;
 
     /**
      * Callback when a subscription is canceled
      */
-    onCanceled?: (data: PaymentEvents["bitcoin/subscription.canceled"]["data"]) => Promise<void>;
+    onCanceled?: (
+      data: PaymentEvents["bitcoin/subscription.canceled"]["data"]
+    ) => Promise<void>;
 
     /**
      * Callback when a subscription expires
      */
-    onExpired?: (data: PaymentEvents["bitcoin/subscription.expired"]["data"]) => Promise<void>;
+    onExpired?: (
+      data: PaymentEvents["bitcoin/subscription.expired"]["data"]
+    ) => Promise<void>;
   };
+
+  /**
+   * Optional custom provider instance
+   */
+
+  // biome-ignore lint/suspicious/noExplicitAny: <explanation>
+  provider?: any;
 }
+
+export interface MinimalBitcoinPay {
+  $context: {
+    options: {
+      storage: BitcoinPayStorageAdapter;
+      network: Network;
+      confirmations: number;
+    };
+  };
+  handler: (request: Request) => Promise<Response>;
+}
+
+export interface PayInstanceConfig<TPay extends MinimalBitcoinPay>
+  extends SharedIntegrationConfig {
+  pay: TPay;
+  getPay?: never;
+  storage?: never;
+  network?: never;
+}
+
+export interface LazyPayInstanceConfig<TPay extends MinimalBitcoinPay>
+  extends SharedIntegrationConfig {
+  pay?: never;
+  getPay: () => TPay;
+  storage?: never;
+  network?: never;
+}
+
+export interface ManualConfig extends SharedIntegrationConfig {
+  pay?: never;
+  getPay?: never;
+  storage: StorageAdapter;
+  network: Network;
+}
+
+export type InngestIntegrationConfig<
+  TPay extends MinimalBitcoinPay = MinimalBitcoinPay
+> = PayInstanceConfig<TPay> | LazyPayInstanceConfig<TPay> | ManualConfig;
 
 export interface StorageAdapter {
   /**
@@ -237,12 +296,21 @@ export interface StorageAdapter {
   /**
    * Get subscriptions needing renewal
    */
-  getSubscriptionsNeedingRenewal?(beforeDate: Date): Promise<PendingSubscription[]>;
+  getSubscriptionsNeedingRenewal?(
+    beforeDate: Date
+  ): Promise<PendingSubscription[]>;
 
   /**
    * Get overdue subscriptions
    */
-  getOverdueSubscriptions?(gracePeriodDays: number): Promise<PendingSubscription[]>;
+  getOverdueSubscriptions?(
+    gracePeriodDays: number
+  ): Promise<PendingSubscription[]>;
+
+  /**
+   * Get past due candidates
+   */
+  getPastDueCandidates?(beforeDate: Date): Promise<PendingSubscription[]>;
 
   /**
    * Get subscription by ID
@@ -282,9 +350,11 @@ export interface PendingPayment {
   amount: number;
   expiresAt: number;
   status: "pending" | "mempool" | "confirmed" | "expired";
-  network: "mainnet" | "testnet" | "regtest" | "signet";
+  network: Network;
   txid?: string;
   confirmations?: number;
+  subscriptionId?: string;
+  billingCycleNumber?: number;
 }
 
 export interface PendingSubscription {
@@ -292,7 +362,13 @@ export interface PendingSubscription {
   planId: string;
   customerId: string | null;
   customerEmail: string | null;
-  status: "active" | "trialing" | "past_due" | "canceled" | "expired";
+  status:
+    | "pending_activation"
+    | "active"
+    | "trialing"
+    | "past_due"
+    | "canceled"
+    | "expired";
   currentPeriodStart: Date;
   currentPeriodEnd: Date;
   trialStart: Date | null;

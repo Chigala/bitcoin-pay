@@ -67,6 +67,8 @@ export async function POST(request: NextRequest) {
       trialDays,
     });
 
+    console.log("this is the subscription", subscription);
+
     return NextResponse.json({
       success: true,
       subscription,

@@ -42,6 +42,9 @@ importers:
       '@bitcoin-pay/core':
         specifier: workspace:*
         version: link:../../packages/bitcoin-pay
+      '@bitcoin-pay/inngest':
+        specifier: workspace:*
+        version: link:../../packages/inngest
       '@prisma/client':
         specifier: ^5.22.0
         version: 5.22.0(prisma@5.22.0)
@@ -146,6 +149,9 @@ importers:
       '@types/react':
         specifier: ^18.3.14
         version: 18.3.25
+      bip39:
+        specifier: ^3.1.0
+        version: 3.1.0
       drizzle-orm:
         specifier: ^0.35.0
         version: 0.35.3(@libsql/client-wasm@0.15.15)(@opentelemetry/api@1.9.0)(@prisma/client@5.22.0(prisma@5.22.0))(@types/pg@8.6.1)(@types/react@18.3.25)(kysely@0.27.6)(postgres@3.4.7)(prisma@5.22.0)(react@18.3.1)
@@ -167,6 +173,28 @@ importers:
       vue:
         specifier: ^3.5.13
         version: 3.5.22(typescript@5.6.1-rc)
+
+  packages/inngest:
+    dependencies:
+      '@bitcoin-pay/core':
+        specifier: workspace:*
+        version: link:../bitcoin-pay
+      inngest:
+        specifier: ^3.22.13
+        version: 3.44.1(next@14.2.33(@opentelemetry/api@1.9.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(typescript@5.6.1-rc)(zod@3.25.76)
+    devDependencies:
+      '@types/node':
+        specifier: ^20.17.9
+        version: 20.19.19
+      tsup:
+        specifier: ^8.3.5
+        version: 8.5.0(jiti@1.21.7)(postcss@8.5.6)(tsx@4.20.6)(typescript@5.6.1-rc)
+      typescript:
+        specifier: 5.6.1-rc
+        version: 5.6.1-rc
+      vitest:
+        specifier: ^1.6.0
+        version: 1.6.1(@types/node@20.19.19)
 
 packages:
 
@@ -1507,6 +1535,9 @@ packages:
   bip32@5.0.0:
     resolution: {integrity: sha512-h043yQ9n3iU4WZ8KLRpEECMl3j1yx2DQ1kcPlzWg8VZC0PtukbDiyLDKbe6Jm79mL6Tfg+WFuZMYxnzVyr/Hyw==}
     engines: {node: '>=18.0.0'}
+
+  bip39@3.1.0:
+    resolution: {integrity: sha512-c9kiwdk45Do5GL0vJMe7tS95VjCii65mYAH7DfWl3uW8AVzXKQVUm64i3hzVybBDMp9r7j9iNxR85+ul8MdN/A==}
 
   bitcoinjs-lib@6.1.7:
     resolution: {integrity: sha512-tlf/r2DGMbF7ky1MgUqXHzypYHakkEnm0SZP23CJKIqNY/5uNAnMbFhMJdhjrL/7anfb/U8+AlpdjPWjPnAalg==}
@@ -4203,6 +4234,10 @@ snapshots:
       wif: 5.0.0
     transitivePeerDependencies:
       - typescript
+
+  bip39@3.1.0:
+    dependencies:
+      '@noble/hashes': 1.8.0
 
   bitcoinjs-lib@6.1.7:
     dependencies:

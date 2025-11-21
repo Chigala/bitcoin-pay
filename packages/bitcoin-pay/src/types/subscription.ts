@@ -5,6 +5,7 @@
 export type SubscriptionInterval = "daily" | "weekly" | "monthly" | "yearly";
 
 export type SubscriptionStatus =
+  | "pending_activation" // Awaiting first successful payment
   | "active" // Active and current on payments
   | "trialing" // In trial period
   | "past_due" // Payment failed, in grace period

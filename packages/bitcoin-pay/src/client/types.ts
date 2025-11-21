@@ -1,4 +1,9 @@
 import type { PaymentIntent } from "../types/models";
+import type {
+  CreateSubscriptionInput,
+  Subscription,
+  SubscriptionPlan,
+} from "../types/subscription";
 
 /**
  * Client options
@@ -11,10 +16,16 @@ export interface BitcoinPayClientOptions {
   baseURL?: string;
 
   /**
-   * Base path for API routes
+   * Base path for payment API routes
    * @default "/api/pay"
    */
   basePath?: string;
+
+  /**
+   * Base path for subscription API routes
+   * @default "/api/subscriptions"
+   */
+  subscriptionsPath?: string;
 }
 
 /**
@@ -36,4 +47,21 @@ export interface PaymentStatusData extends PaymentIntent {
   txid?: string;
   confs?: number;
   valueSats?: number;
+}
+
+export type SubscriptionPlanData = SubscriptionPlan;
+export type SubscriptionData = Subscription;
+
+export interface CreateSubscriptionRequest
+  extends Omit<CreateSubscriptionInput, "startDate"> {
+  createMagicLink?: boolean;
+  magicLinkTTLHours?: number;
+}
+
+export interface CreateSubscriptionResult {
+  subscription: SubscriptionData;
+  magicLink?: {
+    url: string;
+    token: string;
+  } | null;
 }

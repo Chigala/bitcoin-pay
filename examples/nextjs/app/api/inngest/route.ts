@@ -10,6 +10,5 @@ import { inngest, functions } from "@/lib/inngest";
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
-  // biome-ignore lint/suspicious/noExplicitAny: <explanation>
-  functions: functions as any,
+  functions: functions,
 });

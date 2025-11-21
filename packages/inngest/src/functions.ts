@@ -3,13 +3,19 @@
  */
 
 import type { Inngest } from "inngest";
-import type { StorageAdapter, PaymentEvents, PendingPayment, PendingSubscription, SubscriptionPlan } from "./types.js";
-import type { MempoolClient } from "./mempool-client.js";
+import type {
+  StorageAdapter,
+  PaymentEvents,
+  PendingPayment,
+  PendingSubscription,
+  SubscriptionPlan,
+} from "./types.js";
+import type { BitcoinPaymentProvider } from "./provider.js";
 
 export interface WatcherConfig {
   inngest: Inngest;
   storage: StorageAdapter;
-  mempoolClient: MempoolClient;
+  provider: BitcoinPaymentProvider;
   pollInterval: string;
   confirmations: number;
   subscriptions?: {
@@ -58,8 +64,7 @@ type PaymentEvent = {
  * Create all payment watcher functions
  */
 export function createPaymentWatcher(config: WatcherConfig) {
-  const { inngest, storage, mempoolClient, pollInterval, confirmations } =
-    config;
+  const { inngest, storage, provider, pollInterval, confirmations } = config;
 
   /**
    * Scheduled function that runs periodically to check all pending payments
@@ -122,9 +127,9 @@ export function createPaymentWatcher(config: WatcherConfig) {
         return { status: "expired", paymentId };
       }
 
-      // Check payment status via Mempool.space API
-      const status = await step.run("check-mempool-api", async () => {
-        return await mempoolClient.checkPaymentStatus(address, expectedAmount);
+      // Check payment status via provider
+      const status = await step.run("check-payment-status", async () => {
+        return await provider.checkPaymentStatus(address, expectedAmount);
       });
 
       // Get current payment state from storage
@@ -291,6 +296,7 @@ export function createPaymentWatcher(config: WatcherConfig) {
   const subscriptionFunctions =
     storage.getSubscriptionsNeedingRenewal &&
     storage.getOverdueSubscriptions &&
+    storage.getPastDueCandidates &&
     storage.getSubscription &&
     storage.getSubscriptionPlan &&
     storage.updateSubscription &&
@@ -299,6 +305,7 @@ export function createPaymentWatcher(config: WatcherConfig) {
           /**
            * Check for subscriptions that need renewal
            * Runs daily (or custom cron) to create renewal payment intents
+           * Does NOT optimisticly update the subscription status or dates
            */
           checkSubscriptionRenewals: inngest.createFunction(
             { id: "bitcoin-check-subscription-renewals" },
@@ -312,7 +319,9 @@ export function createPaymentWatcher(config: WatcherConfig) {
                 "load-subscriptions-needing-renewal",
                 async () => {
                   if (!storage.getSubscriptionsNeedingRenewal) {
-                    throw new Error("getSubscriptionsNeedingRenewal not supported");
+                    throw new Error(
+                      "getSubscriptionsNeedingRenewal not supported"
+                    );
                   }
                   return await storage.getSubscriptionsNeedingRenewal(tomorrow);
                 }
@@ -369,6 +378,40 @@ export function createPaymentWatcher(config: WatcherConfig) {
                       return;
                     }
 
+                    // If last payment intent exists and is still pending, check it
+                    if (subscription.lastPaymentIntentId) {
+                      const lastIntent = await storage.getPayment(
+                        subscription.lastPaymentIntentId
+                      );
+
+                      if (lastIntent) {
+                        // If the last intent corresponds to the UPCOMING cycle (cycle + 1),
+                        // then we have already created a renewal for this cycle.
+                        // If it is pending/mempool, we wait.
+                        // If it is confirmed, we wait for the webhook to process it.
+                        if (
+                          lastIntent.billingCycleNumber ===
+                          subscription.cyclesCompleted + 1
+                        ) {
+                          return;
+                        }
+
+                        // If it's for the PREVIOUS cycle (or older), or null/expired,
+                        // we should proceed to create a NEW renewal.
+                        if (
+                          lastIntent.status === "pending" ||
+                          lastIntent.status === "mempool"
+                        ) {
+                          // If it's pending but old (wrong cycle?), maybe expire it?
+                          // But usually if it's pending it should be for the current target cycle.
+                          // If billingCycleNumber is missing (legacy), we might be conservative and wait.
+                          if (!lastIntent.billingCycleNumber) {
+                            return;
+                          }
+                        }
+                      }
+                    }
+
                     // Create renewal payment intent
                     if (!storage.createPaymentIntent) {
                       throw new Error("createPaymentIntent not supported");
@@ -379,31 +422,21 @@ export function createPaymentWatcher(config: WatcherConfig) {
                       customerId: subscription.customerId || undefined,
                       email: subscription.customerEmail || undefined,
                       amountSats: plan.amountSats,
-                      memo: `Subscription renewal - ${plan.name} (Cycle ${subscription.cyclesCompleted + 1})`,
+                      memo: `Subscription renewal - ${plan.name} (Cycle ${
+                        subscription.cyclesCompleted + 1
+                      })`,
                       requiredConfs: confirmations,
                     });
 
-                    // Calculate next period
-                    const nextPeriodStart = subscription.currentPeriodEnd;
-                    const nextPeriodEnd = calculateNextPeriodEnd(
-                      subscription.currentPeriodEnd,
-                      plan.interval,
-                      plan.intervalCount
-                    );
-
-                    // Update subscription
+                    // Update lastPaymentIntentId on subscription but NOT status or dates yet
                     if (!storage.updateSubscription) {
                       throw new Error("updateSubscription not supported");
                     }
                     await storage.updateSubscription(subscription.id, {
-                      currentPeriodStart: nextPeriodStart,
-                      currentPeriodEnd: nextPeriodEnd,
                       lastPaymentIntentId: paymentIntent.id,
-                      status:
-                        subscription.status === "trialing" ? "active" : subscription.status,
                     });
 
-                    // Send renewal created event
+                    // Send renewal created event (triggers email)
                     await step.sendEvent("subscription-renewal-created", {
                       name: "bitcoin/subscription.renewal_created",
                       data: {
@@ -413,7 +446,8 @@ export function createPaymentWatcher(config: WatcherConfig) {
                         paymentIntentId: paymentIntent.id,
                         amount: plan.amountSats,
                         cycleNumber: subscription.cyclesCompleted + 1,
-                        currentPeriodEnd: nextPeriodEnd.toISOString(),
+                        currentPeriodEnd:
+                          subscription.currentPeriodEnd.toISOString(),
                       },
                     });
                   }
@@ -428,8 +462,78 @@ export function createPaymentWatcher(config: WatcherConfig) {
           ),
 
           /**
-           * Check for overdue subscriptions
-           * Runs every 6 hours to mark subscriptions as expired if past grace period
+           * Check for subscriptions that are past due
+           * Runs periodically to mark active subscriptions as past_due if period ended
+           */
+          checkPastDueSubscriptions: inngest.createFunction(
+            { id: "bitcoin-check-past-due-subscriptions" },
+            { cron: "0 0 * * *" }, // Daily check
+            async ({ step }: CronContext) => {
+              const now = new Date();
+
+              const candidates = await step.run(
+                "load-potential-past-due",
+                async () => {
+                  if (!storage.getPastDueCandidates) {
+                    return [];
+                  }
+                  return await storage.getPastDueCandidates(now);
+                }
+              );
+
+              if (candidates.length === 0) {
+                return {
+                  message: "No potential past due subscriptions",
+                  count: 0,
+                };
+              }
+
+              for (const sub of candidates) {
+                await step.run(`mark-past-due-${sub.id}`, async () => {
+                  if (!storage.updateSubscription) return;
+
+                  // Ideally fetch plan to get amount
+                  let amount = 0;
+                  if (storage.getSubscriptionPlan) {
+                    const plan = await storage.getSubscriptionPlan(sub.planId);
+                    if (plan) amount = plan.amountSats;
+                  }
+
+                  await storage.updateSubscription(sub.id, {
+                    status: "past_due",
+                  });
+
+                  // Calculate days past due
+                  const daysPastDue = Math.floor(
+                    (now.getTime() - sub.currentPeriodEnd.getTime()) /
+                      (1000 * 60 * 60 * 24)
+                  );
+
+                  await step.sendEvent("subscription-past-due", {
+                    name: "bitcoin/subscription.past_due",
+                    data: {
+                      subscriptionId: sub.id,
+                      planId: sub.planId,
+                      customerId: sub.customerId,
+                      paymentIntentId: sub.lastPaymentIntentId || "",
+                      amount,
+                      cycleNumber: sub.cyclesCompleted + 1,
+                      daysPastDue,
+                    },
+                  });
+                });
+              }
+
+              return {
+                message: "Processed past due checks",
+                count: candidates.length,
+              };
+            }
+          ),
+
+          /**
+           * Check for overdue subscriptions (past grace period)
+           * Runs every 6 hours to mark subscriptions as expired
            */
           checkOverdueSubscriptions: inngest.createFunction(
             { id: "bitcoin-check-overdue-subscriptions" },
@@ -454,25 +558,28 @@ export function createPaymentWatcher(config: WatcherConfig) {
 
               // Process each overdue subscription
               for (const subscription of overdue) {
-                await step.run(`expire-subscription-${subscription.id}`, async () => {
-                  // Mark as expired
-                  if (!storage.updateSubscription) {
-                    throw new Error("updateSubscription not supported");
-                  }
-                  await storage.updateSubscription(subscription.id, {
-                    status: "expired",
-                  });
+                await step.run(
+                  `expire-subscription-${subscription.id}`,
+                  async () => {
+                    // Mark as expired
+                    if (!storage.updateSubscription) {
+                      throw new Error("updateSubscription not supported");
+                    }
+                    await storage.updateSubscription(subscription.id, {
+                      status: "expired",
+                    });
 
-                  await step.sendEvent("subscription-past-due-expired", {
-                    name: "bitcoin/subscription.expired",
-                    data: {
-                      subscriptionId: subscription.id,
-                      planId: subscription.planId,
-                      customerId: subscription.customerId,
-                      reason: "past_due_expired",
-                    },
-                  });
-                });
+                    await step.sendEvent("subscription-past-due-expired", {
+                      name: "bitcoin/subscription.expired",
+                      data: {
+                        subscriptionId: subscription.id,
+                        planId: subscription.planId,
+                        customerId: subscription.customerId,
+                        reason: "past_due_expired",
+                      },
+                    });
+                  }
+                );
               }
 
               return {
@@ -489,21 +596,98 @@ export function createPaymentWatcher(config: WatcherConfig) {
           handleSubscriptionPayment: inngest.createFunction(
             { id: "bitcoin-handle-subscription-payment" },
             { event: "bitcoin/payment.confirmed" },
-            async ({ event, step }: EventContext<"bitcoin/payment.confirmed">) => {
-              // Get the payment to check if it's for a subscription
-              const payment = await step.run("get-payment", async () => {
-                return await storage.getPayment(event.data.paymentId);
-              });
+            async ({
+              event,
+              step,
+            }: EventContext<"bitcoin/payment.confirmed">) => {
+              const payment = await step.run(
+                "get-payment-details",
+                async () => {
+                  return await storage.getPayment(event.data.paymentId);
+                }
+              );
 
-              // This would need subscription info from payment
-              // For now, we'll skip if no subscription support in payment
-              if (!payment) {
-                return { message: "Payment not found", skipped: true };
+              const subscriptionId =
+                payment?.subscriptionId ||
+                (payment as unknown as { metadata: { subscriptionId: string } })
+                  ?.metadata?.subscriptionId;
+
+              if (!subscriptionId) {
+                return { message: "Not a subscription payment", skipped: true };
               }
+
+              const result = await step.run(
+                "update-subscription-payment",
+                async () => {
+                  if (
+                    !storage.getSubscription ||
+                    !storage.getSubscriptionPlan ||
+                    !storage.updateSubscription
+                  ) {
+                    throw new Error(
+                      "Subscription storage methods not supported"
+                    );
+                  }
+
+                  const subscription = await storage.getSubscription(
+                    subscriptionId
+                  );
+                  if (!subscription) throw new Error("Subscription not found");
+
+                  const plan = await storage.getSubscriptionPlan(
+                    subscription.planId
+                  );
+                  if (!plan) throw new Error("Plan not found");
+
+                  const isPendingActivation =
+                    subscription.status === "pending_activation";
+
+                  const nextPeriodStart = isPendingActivation
+                    ? new Date(subscription.currentPeriodStart)
+                    : new Date(subscription.currentPeriodEnd);
+
+                  const nextPeriodEnd = isPendingActivation
+                    ? new Date(subscription.currentPeriodEnd)
+                    : calculateNextPeriodEnd(
+                        subscription.currentPeriodEnd,
+                        plan.interval,
+                        plan.intervalCount
+                      );
+
+                  await storage.updateSubscription(subscriptionId, {
+                    status: "active",
+                    currentPeriodStart: nextPeriodStart,
+                    currentPeriodEnd: nextPeriodEnd,
+                    cyclesCompleted: subscription.cyclesCompleted + 1,
+                    // Keep lastPaymentIntentId as is (it was the one just paid)
+                  });
+
+                  return {
+                    subscriptionId,
+                    newPeriodEnd: nextPeriodEnd,
+                    planId: subscription.planId,
+                    customerId: subscription.customerId,
+                    cycleNumber: subscription.cyclesCompleted + 1,
+                  };
+                }
+              );
+
+              await step.sendEvent("subscription-renewal-paid", {
+                name: "bitcoin/subscription.renewal_paid",
+                data: {
+                  subscriptionId: result.subscriptionId,
+                  planId: result.planId,
+                  customerId: result.customerId,
+                  paymentIntentId: event.data.paymentId,
+                  txid: event.data.txid,
+                  amount: event.data.amount,
+                  cycleNumber: result.cycleNumber,
+                },
+              });
 
               return {
                 message: "Subscription payment processed",
-                paymentId: event.data.paymentId,
+                subscriptionId: result.subscriptionId,
               };
             }
           ),

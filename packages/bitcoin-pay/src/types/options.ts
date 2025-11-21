@@ -1,12 +1,11 @@
-import type { BitcoinPayPlugin } from "./plugins";
 import type { StorageAdapter } from "./adapter";
-import type { SubscriptionConfig } from "./subscription";
+import type { Network } from "./network";
+import type { BitcoinPayPlugin } from "./plugins";
 
-/**
- * Bitcoin network type
- */
-export type Network = "mainnet" | "testnet" | "regtest" | "signet";
-
+type PluginList<TStorage extends StorageAdapter> = readonly BitcoinPayPlugin<
+  Record<string, unknown>,
+  TStorage
+>[];
 
 /**
  * Event handlers / webhook configuration
@@ -50,7 +49,10 @@ export interface EventHandlers {
 /**
  * Main configuration options for Bitcoin Pay
  */
-export interface BitcoinPayOptions {
+export interface BitcoinPayOptions<
+  TStorage extends StorageAdapter = StorageAdapter,
+  TPlugins extends PluginList<TStorage> = PluginList<TStorage>
+> {
   /**
    * Bitcoin network
    * @default "mainnet"
@@ -78,7 +80,7 @@ export interface BitcoinPayOptions {
   /**
    * Storage adapter for database operations
    */
-  storage: StorageAdapter;
+  storage: TStorage;
 
   /**
    * Default number of confirmations required
@@ -100,12 +102,7 @@ export interface BitcoinPayOptions {
   /**
    * Plugins to extend functionality
    */
-  plugins?: BitcoinPayPlugin[];
-
-  /**
-   * Subscription configuration (optional)
-   */
-  subscriptions?: SubscriptionConfig;
+  plugins?: TPlugins;
 
   /**
    * Advanced options

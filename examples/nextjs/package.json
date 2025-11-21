@@ -11,10 +11,12 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:migrate:reset": "prisma migrate reset --force",
     "db:studio": "prisma studio",
-    "prisma:generate": "prisma generate"
+    "prisma:generate": "prisma generate",
+    "inngest": "npx inngest-cli@latest dev"
   },
   "dependencies": {
     "@bitcoin-pay/core": "workspace:*",
+    "@bitcoin-pay/inngest": "workspace:*",
     "@prisma/client": "^5.22.0",
     "@tanstack/react-query": "^5.59.15",
     "inngest": "^3.22.13",

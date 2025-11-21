@@ -26,11 +26,11 @@ yarn add inngest
 
 ### Option 1: With Bitcoin-Pay (Recommended)
 
-If you're using the main `@bitcoin-pay/core` package, use the adapter bridge:
+If you're using the main `@bitcoin-pay/core` package, just pass your initialized instance:
 
 ```typescript
 // lib/inngest/client.ts
-import { createInngestIntegration, createInngestStorageAdapter } from "@bitcoin-pay/core/integrations/inngest";
+import { createInngestIntegration } from "@bitcoin-pay/core/integrations/inngest";
 import { createBitcoinPay } from "@bitcoin-pay/core";
 
 // Create your bitcoin-pay instance
@@ -42,16 +42,9 @@ const bitcoinPay = createBitcoinPay({
   network: "mainnet",
 });
 
-// Create Inngest integration using the adapter bridge
 export const { inngest, functions } = createInngestIntegration({
+  pay: bitcoinPay,
   appId: "my-bitcoin-app",
-
-  // Bridge your existing storage adapter
-  storage: createInngestStorageAdapter(
-    bitcoinPay.$context.options.storage,
-    bitcoinPay.$context.options.network
-  ),
-
   pollInterval: "*/5 * * * *", // Every 5 minutes
 
   onMempool: async (data) => {
@@ -70,7 +63,10 @@ Implement your own storage adapter:
 
 ```typescript
 // lib/storage.ts
-import { StorageAdapter, PendingPayment } from "@bitcoin-pay/core/integrations/inngest";
+import {
+  StorageAdapter,
+  PendingPayment,
+} from "@bitcoin-pay/core/integrations/inngest";
 
 export const storageAdapter: StorageAdapter = {
   async getPendingPayments() {
@@ -104,6 +100,7 @@ import { storageAdapter } from "../storage";
 export const { inngest, functions } = createInngestIntegration({
   appId: "my-bitcoin-app",
   storage: storageAdapter,
+  network: "mainnet",
 
   // Optional: customize polling interval (cron format)
   pollInterval: "*/5 * * * *", // Every 5 minutes (default)
@@ -208,9 +205,9 @@ Customize how often to check for pending payments:
 ```typescript
 createInngestIntegration({
   // ... other config
-  pollInterval: "*/1 * * * *",  // Every minute (faster, more API calls)
+  pollInterval: "*/1 * * * *", // Every minute (faster, more API calls)
   pollInterval: "*/10 * * * *", // Every 10 minutes (slower, fewer API calls)
-  pollInterval: "0 * * * *",    // Every hour
+  pollInterval: "0 * * * *", // Every hour
 });
 ```
 
@@ -252,6 +249,7 @@ createInngestIntegration({
 The integration emits the following typed events:
 
 ### `bitcoin/payment.check`
+
 Triggered by the scheduler to check a payment's status.
 
 ```typescript
@@ -265,6 +263,7 @@ Triggered by the scheduler to check a payment's status.
 ```
 
 ### `bitcoin/payment.mempool`
+
 Triggered when a payment is detected in the mempool.
 
 ```typescript
@@ -277,6 +276,7 @@ Triggered when a payment is detected in the mempool.
 ```
 
 ### `bitcoin/payment.confirmed`
+
 Triggered when a payment reaches required confirmations.
 
 ```typescript
@@ -290,6 +290,7 @@ Triggered when a payment reaches required confirmations.
 ```
 
 ### `bitcoin/payment.expired`
+
 Triggered when a payment expires before being paid.
 
 ```typescript
@@ -346,15 +347,14 @@ Then add them to your API route:
 // app/api/inngest/route.ts
 import { serve } from "inngest/next";
 import { inngest, functions } from "@/lib/inngest/client";
-import { sendEmailOnMempool, fulfillOrderOnConfirmation } from "@/lib/inngest/custom-functions";
+import {
+  sendEmailOnMempool,
+  fulfillOrderOnConfirmation,
+} from "@/lib/inngest/custom-functions";
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
-  functions: [
-    ...functions,
-    sendEmailOnMempool,
-    fulfillOrderOnConfirmation,
-  ],
+  functions: [...functions, sendEmailOnMempool, fulfillOrderOnConfirmation],
 });
 ```
 
@@ -418,18 +418,19 @@ Mempool.space has rate limits on their public API. If you're processing many pay
 
 ## Comparison with ZMQ
 
-| Feature | Inngest + Mempool.space | ZMQ + Bitcoin Core |
-|---------|-------------------------|---------------------|
-| Setup complexity | ⭐ Very easy | ⭐⭐⭐ Complex |
-| Infrastructure | None required | Bitcoin full node + ZMQ |
-| Real-time updates | ~5 min delay | Instant |
-| Cost | Free (public API) | Node hosting costs |
-| Reliability | High (managed) | Depends on your setup |
-| Best for | Most use cases | High-frequency, real-time needs |
+| Feature           | Inngest + Mempool.space | ZMQ + Bitcoin Core              |
+| ----------------- | ----------------------- | ------------------------------- |
+| Setup complexity  | ⭐ Very easy            | ⭐⭐⭐ Complex                  |
+| Infrastructure    | None required           | Bitcoin full node + ZMQ         |
+| Real-time updates | ~5 min delay            | Instant                         |
+| Cost              | Free (public API)       | Node hosting costs              |
+| Reliability       | High (managed)          | Depends on your setup           |
+| Best for          | Most use cases          | High-frequency, real-time needs |
 
 ## Support
 
 For issues or questions:
+
 - **Inngest**: [Inngest Discord](https://www.inngest.com/discord)
 - **Bitcoin-Pay**: [GitHub Issues](https://github.com/bitcoin-pay/bitcoin-pay/issues)
 - **Mempool.space**: [Mempool Docs](https://mempool.space/docs)

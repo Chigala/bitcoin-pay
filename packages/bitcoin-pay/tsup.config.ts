@@ -10,7 +10,6 @@ export default defineConfig((env) => {
       svelte: "./src/client/svelte/index.ts",
       "adapters/drizzle": "./src/adapters/drizzle-adapter/index.ts",
       "adapters/prisma": "./src/adapters/prisma-adapter/index.ts",
-      "integrations/inngest": "./src/integrations/inngest/index.ts",
     },
     format: ["esm", "cjs"],
     bundle: true,

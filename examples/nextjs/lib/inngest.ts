@@ -1,23 +1,11 @@
-import {
-  createInngestIntegration,
-  createInngestStorageAdapter,
-} from "@bitcoin-pay/core/integrations/inngest";
+import { createInngestIntegration } from "@bitcoin-pay/inngest";
 import { getBitcoinPay } from "./bitcoin-pay";
 
 const bitcoinPay = getBitcoinPay();
 
-// Get network from bitcoin-pay context (already validated)
-const network = bitcoinPay.$context.options.network;
-
 export const { inngest, functions } = createInngestIntegration({
+  pay: bitcoinPay,
   appId: "bitcoin-pay-example",
-
-  // Bridge the bitcoin-pay storage adapter to work with Inngest
-  storage: createInngestStorageAdapter(
-    bitcoinPay.$context.options.storage,
-    network
-  ),
-
   // Poll every 5 minutes (customize as needed)
   // "*/1 * * * *" for every minute
   // "*/10 * * * *" for every 10 minutes
@@ -26,11 +14,12 @@ export const { inngest, functions } = createInngestIntegration({
   // Minimum confirmations (default: 1)
   confirmations: Number(process.env.BITCOIN_CONFIRMATIONS) || 1,
 
-  // Network configuration (use the same network as bitcoin-pay)
+  // Network configuration (defaults to bitcoinPay network)
   // Note: regtest requires a custom apiUrl for local mempool.space instance
-  mempool: network === "regtest"
-    ? { apiUrl: process.env.MEMPOOL_API_URL || "http://localhost:8080/api" }
-    : { network },
+  mempool:
+    bitcoinPay?.$context.options.network === "regtest"
+      ? { apiUrl: process.env.MEMPOOL_API_URL || "http://localhost:8080/api" }
+      : undefined,
 
   // Event key for Inngest Cloud (optional, not needed for dev server)
   eventKey: process.env.INNGEST_EVENT_KEY,
