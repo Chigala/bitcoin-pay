@@ -1,0 +1,44 @@
+{
+  "name": "@bitcoin-pay/inngest",
+  "version": "0.1.0",
+  "description": "Inngest integration for Bitcoin Pay",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "dependencies": {
+    "@bitcoin-pay/core": "workspace:*",
+    "inngest": "^3.22.13"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.9",
+    "tsup": "^8.3.5",
+    "typescript": "5.6.1-rc",
+    "vitest": "^1.6.0"
+  },
+  "peerDependencies": {
+    "inngest": "^3.0.0"
+  }
+}

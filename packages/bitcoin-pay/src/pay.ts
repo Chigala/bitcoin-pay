@@ -1,5 +1,14 @@
 import type { BitcoinPayOptions } from "./types";
+import type { StorageAdapter } from "./types/adapter";
 import type { PaymentIntent, DepositAddress } from "./types/models";
+import type {
+  BitcoinPayPlugin,
+  PluginApis,
+  PluginContext,
+  PluginEventData,
+  PluginHelpers,
+  CreatePaymentIntentInput,
+} from "./types/plugins";
 import {
   parseDescriptor,
   deriveAddress,
@@ -9,32 +18,100 @@ import {
   createMagicLinkToken,
   verifyMagicLinkToken,
 } from "./crypto/magic-link";
+import type { Network } from "./types/network";
 import { nanoid } from "nanoid";
-import type { BitcoinWatcher } from "./watcher/index.js";
 
-export interface BitcoinPayContext {
-  options: Required<BitcoinPayOptions>;
+type AdvancedOptionsResolved = {
+  gapLimit: number;
+  magicLinkTTL: number;
+  intentExpiryMinutes: number;
+};
+
+type PluginList<TStorage extends StorageAdapter> = readonly BitcoinPayPlugin<
+  Record<string, unknown>,
+  TStorage
+>[];
+
+type ResolvedBitcoinPayOptions<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> = {
+  network: Network;
+  baseURL: string;
+  secret: string;
+  descriptor: string;
+  storage: TStorage;
+  confirmations: number;
+  basePath: string;
+  events: NonNullable<BitcoinPayOptions<TStorage, TPlugins>["events"]>;
+  plugins: TPlugins;
+  advanced: AdvancedOptionsResolved;
+};
+
+export interface BitcoinPayContext<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> {
+  options: ResolvedBitcoinPayOptions<TStorage, TPlugins>;
   parsedDescriptor: ReturnType<typeof parseDescriptor>;
-  watcherStarted: boolean;
-  watcher?: BitcoinWatcher;
 }
 
-export const createBitcoinPay = (options: BitcoinPayOptions) => {
-  const fullOptions: Required<BitcoinPayOptions> = {
-    network: options.network || "mainnet",
+type BitcoinPayCore<
+  TStorage extends StorageAdapter,
+  TPlugins extends PluginList<TStorage>
+> = {
+  handler: (request: Request) => Promise<Response>;
+  createPaymentIntent: (
+    data: CreatePaymentIntentInput
+  ) => Promise<PaymentIntent>;
+  createMagicLink: (data: {
+    intentId: string;
+    ttlHours?: number;
+  }) => Promise<{ url: string; token: string }>;
+  verifyMagicLink: (data: { token: string }) => Promise<{ intentId: string }>;
+  ensureAssigned: (intentId: string) => Promise<{
+    intentId: string;
+    address: string;
+    bip21: string;
+    amountSats: number;
+    expiresAt: Date;
+    status: string;
+  }>;
+  getIntent: (intentId: string) => Promise<PaymentIntent | null>;
+  expireStaleIntents: () => Promise<void>;
+  migrate: () => Promise<void>;
+  $context: BitcoinPayContext<TStorage, TPlugins>;
+};
+
+const createPluginHookMap = () => ({
+  onIntentCreated: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onProcessing: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onConfirmed: [] as Array<(data: PluginEventData) => Promise<void>>,
+  onExpired: [] as Array<(data: PluginEventData) => Promise<void>>,
+});
+
+export const createBitcoinPay = <
+  TStorage extends StorageAdapter = StorageAdapter,
+  TPlugins extends PluginList<TStorage> = PluginList<TStorage>
+>(
+  options: BitcoinPayOptions<TStorage, TPlugins>
+) => {
+  const plugins = (options.plugins ?? []) as TPlugins;
+
+  const fullOptions: ResolvedBitcoinPayOptions<TStorage, TPlugins> = {
+    network: options.network ?? "mainnet",
     baseURL: options.baseURL,
     secret: options.secret,
     descriptor: options.descriptor,
-    watcher: options.watcher,
     storage: options.storage,
-    confirmations: options.confirmations || 1,
-    basePath: options.basePath || "/api/pay",
-    events: options.events || {},
-    plugins: options.plugins || [],
+    confirmations: options.confirmations ?? 1,
+    basePath: options.basePath ?? "/api/pay",
+    events: options.events ?? {},
+    plugins,
     advanced: {
-      gapLimit: options.advanced?.gapLimit || 20,
-      magicLinkTTL: options.advanced?.magicLinkTTL || 86400,
-      intentExpiryMinutes: options.advanced?.intentExpiryMinutes || 60,
+      gapLimit: options.advanced?.gapLimit ?? 20,
+      magicLinkTTL: options.advanced?.magicLinkTTL ?? 86400,
+      intentExpiryMinutes: options.advanced?.intentExpiryMinutes ?? 60,
     },
   };
 
@@ -43,20 +120,26 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     fullOptions.network
   );
 
-  const context: BitcoinPayContext = {
+  const context: BitcoinPayContext<TStorage, TPlugins> = {
     options: fullOptions,
     parsedDescriptor,
-    watcherStarted: false,
   };
 
-  async function createPaymentIntent(data: {
-    email?: string;
-    customerId?: string;
-    amountSats: number;
-    memo?: string;
-    expiresInMinutes?: number;
-    requiredConfs?: number;
-  }): Promise<PaymentIntent> {
+  const pluginHooks = createPluginHookMap();
+
+  const runPluginHooks = async (
+    hook: keyof typeof pluginHooks,
+    payload: PluginEventData
+  ) => {
+    const handlers = pluginHooks[hook];
+    for (const handler of handlers) {
+      await handler(payload);
+    }
+  };
+
+  async function createPaymentIntent(
+    data: CreatePaymentIntentInput
+  ): Promise<PaymentIntent> {
     const expiryMins: number = (data.expiresInMinutes ??
       fullOptions.advanced.intentExpiryMinutes) as number;
     const expiresAt = new Date(Date.now() + expiryMins * 60 * 1000);
@@ -71,7 +154,15 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
       requiredConfs: data.requiredConfs || fullOptions.confirmations,
       expiresAt,
       confirmedAt: null,
+      subscriptionId: data.subscriptionId ?? null,
+      billingCycleNumber: data.billingCycleNumber ?? null,
     });
+
+    await runPluginHooks("onIntentCreated", { intentId: intent.id });
+
+    if (fullOptions.events.onIntentCreated) {
+      await fullOptions.events.onIntentCreated({ intentId: intent.id });
+    }
 
     return intent;
   }
@@ -105,6 +196,7 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     token: string;
   }): Promise<{ intentId: string }> {
     const payload = verifyMagicLinkToken(data.token, fullOptions.secret);
+
     if (!payload) {
       throw new Error("Invalid or expired token");
     }
@@ -134,6 +226,7 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     status: string;
   }> {
     const intent = await fullOptions.storage.getPaymentIntent(intentId);
+
     if (!intent) {
       throw new Error("Payment intent not found");
     }
@@ -203,81 +296,24 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
           status: "expired",
         });
 
+        if (intent.addressId) {
+          try {
+            await fullOptions.storage.unassignAddress(intent.addressId);
+          } catch (e) {
+            console.error(
+              `Failed to unassign address for expired intent ${intent.id}`,
+              e
+            );
+          }
+        }
+
+        await runPluginHooks("onExpired", { intentId: intent.id });
+
         if (fullOptions.events.onExpired) {
           await fullOptions.events.onExpired({ intentId: intent.id });
         }
       }
     }
-  }
-
-  async function startWatcher(): Promise<void> {
-    if (context.watcherStarted) {
-      return;
-    }
-
-    // Only start watcher if RPC is configured AND at least one ZMQ port is provided.
-    const hasRpc = Boolean(fullOptions.watcher?.rpc?.host);
-    const zmq = fullOptions.watcher?.zmq as
-      | {
-          host?: string;
-          hashtxPort?: number;
-          rawtxPort?: number;
-          hashblockPort?: number;
-          rawblockPort?: number;
-          sequencePort?: number;
-        }
-      | undefined;
-    const hasAnyZmqPort = Boolean(
-      zmq &&
-        (zmq.hashtxPort ||
-          zmq.rawtxPort ||
-          zmq.hashblockPort ||
-          zmq.rawblockPort ||
-          zmq.sequencePort)
-    );
-
-    if (!hasRpc || !hasAnyZmqPort) {
-      // Gracefully skip starting the watcher; UI will still work and status can be polled/updated later.
-      return;
-    }
-
-    const { BitcoinWatcher } = await import("./watcher/index.js");
-
-    context.watcher = new BitcoinWatcher(
-      {
-        // Non-null after guards above
-        // biome-ignore lint/style/noNonNullAssertion: <explanation>
-        zmq: fullOptions.watcher.zmq!,
-        // biome-ignore lint/style/noNonNullAssertion: <explanation>
-        rpc: fullOptions.watcher.rpc!,
-        storage: fullOptions.storage,
-        network: parsedDescriptor.network,
-        confirmations: fullOptions.confirmations,
-      },
-      {
-        onProcessing: async (data) => {
-          await fullOptions.events.onProcessing?.(data);
-        },
-        onConfirmed: async (data) => {
-          await fullOptions.events.onConfirmed?.(data);
-        },
-        onReorg: async (data) => {
-          await fullOptions.events.onReorg?.(data);
-        },
-      }
-    );
-
-    await context.watcher.start();
-    context.watcherStarted = true;
-  }
-
-  async function stopWatcher(): Promise<void> {
-    if (!context.watcherStarted || !context.watcher) {
-      return;
-    }
-    await context.watcher.stop();
-    context.watcher = undefined;
-    context.watcherStarted = false;
   }
 
   async function migrate(): Promise<void> {
@@ -295,10 +331,6 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
         const token = path.replace("/pay/", "");
         const { intentId } = await verifyMagicLink({ token });
         const data = await ensureAssigned(intentId);
-
-        if (context.watcher) {
-          await context.watcher.addAddress(data.address, intentId);
-        }
 
         return Response.json(data);
       }
@@ -384,12 +416,18 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
       if (path.startsWith("/scan/") && request.method === "POST") {
         const intentId = path.replace("/scan/", "");
 
-        if (context.watcher) {
-          await context.watcher.scanForPayments(intentId);
-          return Response.json({ success: true });
+        // Manual scan endpoint - check payment status via storage
+        const intent = await fullOptions.storage.getPaymentIntent(intentId);
+        if (!intent) {
+          return Response.json({ error: "Intent not found" }, { status: 404 });
         }
 
-        return Response.json({ error: "Watcher not started" }, { status: 503 });
+        // Return current status - actual scanning should be done via Inngest integration
+        return Response.json({
+          success: true,
+          message: "Use Inngest integration for payment monitoring",
+          status: intent.status,
+        });
       }
 
       return Response.json({ error: "Not found" }, { status: 404 });
@@ -403,7 +441,7 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     }
   }
 
-  return {
+  const coreApi = {
     handler,
     createPaymentIntent,
     createMagicLink,
@@ -411,11 +449,84 @@ export const createBitcoinPay = (options: BitcoinPayOptions) => {
     ensureAssigned,
     getIntent,
     expireStaleIntents,
-    startWatcher,
-    stopWatcher,
     migrate,
     $context: context,
+  } satisfies BitcoinPayCore<TStorage, TPlugins>;
+
+  const helpers: PluginHelpers = {
+    createPaymentIntent: (data) => createPaymentIntent(data),
   };
+
+  const pluginRuntimeContext = {
+    storage: fullOptions.storage,
+    helpers,
+    config: {
+      network: fullOptions.network,
+      baseURL: fullOptions.baseURL,
+      basePath: fullOptions.basePath,
+      secret: fullOptions.secret,
+      confirmations: fullOptions.confirmations,
+      advanced: fullOptions.advanced,
+    },
+    logger: console,
+  } satisfies PluginContext<TStorage>;
+
+  const pluginApiAccumulator: Record<string, unknown> = {};
+
+  for (const plugin of fullOptions.plugins) {
+    if (plugin.hooks?.onIntentCreated) {
+      pluginHooks.onIntentCreated.push((data) =>
+        Promise.resolve(
+          plugin.hooks?.onIntentCreated?.(data, pluginRuntimeContext)
+        )
+      );
+    }
+
+    if (plugin.hooks?.onProcessing) {
+      pluginHooks.onProcessing.push((data) =>
+        Promise.resolve(
+          plugin.hooks?.onProcessing?.(data, pluginRuntimeContext)
+        )
+      );
+    }
+
+    if (plugin.hooks?.onConfirmed) {
+      pluginHooks.onConfirmed.push((data) =>
+        Promise.resolve(plugin.hooks?.onConfirmed?.(data, pluginRuntimeContext))
+      );
+    }
+
+    if (plugin.hooks?.onExpired) {
+      pluginHooks.onExpired.push((data) =>
+        Promise.resolve(plugin.hooks?.onExpired?.(data, pluginRuntimeContext))
+      );
+    }
+
+    if (plugin.init) {
+      Promise.resolve(plugin.init(pluginRuntimeContext)).catch((error) => {
+        console.error(
+          `[BitcoinPay] Plugin "${plugin.id}" init() failed:`,
+          error
+        );
+      });
+    }
+
+    if (plugin.register) {
+      const api = plugin.register(pluginRuntimeContext);
+      if (api) {
+        Object.assign(pluginApiAccumulator, api);
+      }
+    }
+  }
+
+  return Object.assign(coreApi, pluginApiAccumulator) as BitcoinPayCore<
+    TStorage,
+    TPlugins
+  > &
+    PluginApis<TPlugins>;
 };
 
-export type BitcoinPay = ReturnType<typeof createBitcoinPay>;
+export type BitcoinPay<
+  TStorage extends StorageAdapter = StorageAdapter,
+  TPlugins extends PluginList<TStorage> = PluginList<TStorage>
+> = BitcoinPayCore<TStorage, TPlugins> & PluginApis<TPlugins>;

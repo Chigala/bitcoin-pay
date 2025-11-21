@@ -16,6 +16,6 @@ export default defineConfig((env) => {
     splitting: false,
     cjsInterop: true,
     skipNodeModulesBundle: true,
-    external: ["bitcoinjs-lib", "zeromq", "@tanstack/react-query"],
+    external: ["bitcoinjs-lib", "zeromq", "@tanstack/react-query", "inngest"],
   };
 });

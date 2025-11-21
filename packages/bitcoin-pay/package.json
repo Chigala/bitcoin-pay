@@ -88,6 +88,46 @@
         "default": "./dist/adapters/prisma.cjs"
       }
     },
+    "./types/adapter": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./types/network": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./types/subscription-adapter": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./types/subscription": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
     "./plugins": {
       "import": {
         "types": "./dist/plugins.d.ts",
@@ -142,6 +182,18 @@
       "adapters/prisma": [
         "./dist/adapters/prisma.d.ts"
       ],
+      "types/adapter": [
+        "./dist/index.d.ts"
+      ],
+      "types/network": [
+        "./dist/index.d.ts"
+      ],
+      "types/subscription-adapter": [
+        "./dist/index.d.ts"
+      ],
+      "types/subscription": [
+        "./dist/index.d.ts"
+      ],
       "plugins": [
         "./dist/plugins.d.ts"
       ],
@@ -156,16 +208,18 @@
   "devDependencies": {
     "@types/node": "^20.17.9",
     "@types/react": "^18.3.14",
-    "react": "^18.3.1",
-    "vue": "^3.5.13",
-    "svelte": "^4.2.0 || ^5.0.0",
+    "bip39": "^3.1.0",
     "drizzle-orm": "^0.35.0",
+    "react": "^18.3.1",
+    "svelte": "^4.2.0 || ^5.0.0",
     "tsup": "^8.3.5",
     "typescript": "5.6.1-rc",
-    "vitest": "^1.6.0"
+    "vitest": "^1.6.0",
+    "vue": "^3.5.13"
   },
   "dependencies": {
     "@noble/hashes": "^1.6.1",
+    "@tanstack/react-query": "^5.59.15",
     "bip32": "^5.0.0",
     "bitcoinjs-lib": "^6.1.6",
     "consola": "^3.2.3",
@@ -176,15 +230,15 @@
     "nanostores": "^0.11.3",
     "tiny-secp256k1": "^2.2.4",
     "uncrypto": "^0.1.3",
-    "zod": "^3.23.8",
-    "@tanstack/react-query": "^5.59.15"
+    "zod": "^3.23.8"
   },
   "peerDependencies": {
     "drizzle-orm": "^0.35.0",
+    "inngest": "^3.0.0",
     "prisma": "^5.22.0",
     "react": "^18",
-    "vue": "^3.5",
-    "svelte": "^4.2.0 || ^5.0.0"
+    "svelte": "^4.2.0 || ^5.0.0",
+    "vue": "^3.5"
   },
   "peerDependenciesMeta": {
     "drizzle-orm": {
@@ -200,6 +254,9 @@
       "optional": true
     },
     "svelte": {
+      "optional": true
+    },
+    "inngest": {
       "optional": true
     }
   },

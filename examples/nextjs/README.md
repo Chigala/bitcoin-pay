@@ -1,24 +1,31 @@
 # Bitcoin Pay Next.js Example
 
-This example demonstrates how to integrate Bitcoin Pay into a Next.js application.
+This example demonstrates how to integrate Bitcoin Pay into a Next.js application with Inngest for background job processing.
 
 ## Features
 
 - Payment intent creation API
 - Magic link payment pages
-- Real-time payment status updates
+- Real-time payment status updates (via Inngest)
 - QR code generation
-- Countdown timer
 - Responsive UI
+- Subscription management
+
+## Prerequisites
+
+- Node.js 18+
+- Docker (for PostgreSQL) or a running PostgreSQL instance
 
 ## Setup
 
 1. Install dependencies:
+
    ```bash
    pnpm install
    ```
 
 2. Set up environment variables (`.env.local`):
+
    ```env
    # Base URL
    NEXT_PUBLIC_BASE_URL=http://localhost:3000
@@ -27,74 +34,51 @@ This example demonstrates how to integrate Bitcoin Pay into a Next.js applicatio
    BITCOIN_PAY_SECRET=your-secret-here
 
    # Bitcoin Descriptor (watch-only xpub)
-   BITCOIN_DESCRIPTOR=wpkh([fingerprint/84'/0'/0']xpub...)
+   # Example: wpkh([fingerprint/84'/0'/0']xpub...)
+   BITCOIN_DESCRIPTOR=your-descriptor-here
 
-   # Bitcoin Core ZMQ
-   BITCOIN_ZMQ_HOST=localhost
-   BITCOIN_ZMQ_TX_PORT=28332
-
-   # Bitcoin Core RPC
-   BITCOIN_RPC_HOST=localhost
-   BITCOIN_RPC_PORT=8332
-   BITCOIN_RPC_USER=your-rpc-user
-   BITCOIN_RPC_PASS=your-rpc-password
+   # Network (mainnet, testnet, regtest, signet)
+   BITCOIN_NETWORK=mainnet
 
    # Database
    DATABASE_URL=postgresql://user:pass@localhost:5432/bitcoin_pay
+
+   # Inngest (Optional for local dev)
+   # INNGEST_EVENT_KEY=
+   # INNGEST_SIGNING_KEY=
    ```
 
 3. Run migrations:
+
    ```bash
    pnpm db:migrate
    ```
 
 4. Start the development server:
+
    ```bash
    pnpm dev
    ```
 
+5. Start the Inngest dev server (in a separate terminal):
+   ```bash
+   pnpm inngest
+   ```
+   This will start the Inngest dashboard at http://localhost:8288.
+
 ## Usage
 
-### Create a payment intent
+### Payment Flow
 
-```typescript
-const response = await fetch('/api/pay/intents', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    email: 'customer@example.com',
-    amountSats: 50000,
-    memo: 'Premium subscription',
-  }),
-});
+1. **Create Intent**: The user selects a subscription plan or product. The app calls `POST /api/pay/intents`.
+2. **Display Payment**: The app redirects to the payment page (or shows a modal) with the Bitcoin address/QR code.
+3. **Monitoring**: Inngest functions automatically monitor the address for incoming transactions using the Mempool.space API.
+4. **Updates**: When a payment is detected or confirmed, Inngest triggers webhooks/functions to update the database and notify the user.
 
-const intent = await response.json();
-```
+### Subscription Flow
 
-### Create a magic link
-
-```typescript
-const response = await fetch(`/api/pay/intents/${intent.id}/magic-link`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    ttlHours: 24,
-  }),
-});
-
-const { url } = await response.json();
-// Send this URL to the customer via email
-```
-
-### Payment page
-
-The payment page at `/pay/[token]` handles:
-- Displaying payment amount
-- Generating QR code
-- Showing Bitcoin address
-- Real-time status updates
-- Countdown timer
-- Payment confirmation
+- Subscriptions are managed via the `subscriptionPlugin`.
+- Inngest cron jobs run daily to check for renewals and overdue payments.
 
 ## API Routes
 
@@ -102,9 +86,10 @@ The payment page at `/pay/[token]` handles:
 - `POST /api/pay/intents/:id/magic-link` - Create magic link
 - `GET /api/pay/pay/:token` - Initialize payment from magic link
 - `GET /api/pay/status?intentId=xxx` - Get payment status
-- `POST /api/pay/scan/:intentId` - Manually trigger blockchain scan
+- `/api/inngest` - Inngest webhook handler
 
 ## Learn More
 
-- [Bitcoin Pay Documentation](../../README.md)
+- [Bitcoin Pay Documentation](../../packages/bitcoin-pay/README.md)
+- [Inngest Documentation](https://www.inngest.com/docs)
 - [Next.js Documentation](https://nextjs.org/docs)
